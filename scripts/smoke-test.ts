@@ -265,6 +265,24 @@ async function cleanupThrowawayUser(
   }
 }
 
+async function cleanupSmokeDepartment(
+  departmentId: string | undefined,
+): Promise<void> {
+  if (!departmentId) return;
+  try {
+    await prisma.$executeRaw`
+      DELETE FROM "AuditLog"
+      WHERE "entityId" = ${departmentId}
+    `;
+    await prisma.department.deleteMany({ where: { id: departmentId } });
+  } catch (error) {
+    console.warn(
+      "Smoke department cleanup warning:",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
 async function clearSmokeRateLimits(
   emails: string[],
   ip: string,
@@ -294,6 +312,7 @@ async function main(): Promise<void> {
   const originalPasswordHash = await hashPassword(ORIGINAL_PASSWORD);
   let throwawayUserId: string | undefined;
   let adminId: string | undefined;
+  let smokeDepartmentId: string | undefined;
   let passed = 0;
 
   async function step(name: string, fn: () => Promise<void>): Promise<void> {
@@ -400,6 +419,368 @@ async function main(): Promise<void> {
       );
     });
 
+    console.log("\nSuper admin organization and lab management");
+
+    await step("phase 2 admin pages render from live data", async () => {
+      const pageChecks: Array<[string, string[]]> = [
+        ["/admin/students", ["Students", "STU-2026-0001"]],
+        ["/admin/teachers", ["Teachers", "TCH-0001"]],
+        ["/admin/departments", ["Departments", "Computer Science and Engineering"]],
+        ["/admin/academic-setup", ["Academic setup", "2026-2027"]],
+        ["/admin/labs", ["Labs", "LAB-PROG-1", "LAB-NET-1"]],
+        [
+          "/admin/announcements",
+          ["Announcements", "Welcome to the 2026-2027 academic session"],
+        ],
+        ["/admin/audit-logs", ["Audit logs"]],
+        ["/admin/settings", ["System settings", "2026-2027"]],
+        ["/admin/analytics", ["Analytics", "Department summary", "Lab utilization"]],
+      ];
+      for (const [path, markers] of pageChecks) {
+        const response = await adminClient.request(path);
+        const body = await expectStatus(response, 200, `GET ${path}`);
+        assert.match(
+          response.headers.get("content-type") ?? "",
+          /text\/html/i,
+          `${path} should render HTML`,
+        );
+        for (const marker of markers) {
+          assert.ok(
+            body.includes(marker),
+            `${path} should include ${JSON.stringify(marker)}`,
+          );
+        }
+      }
+
+      const students = JSON.parse(
+        await expectStatus(
+          await adminClient.request("/api/v1/admin/students?q=STU-2026-0001"),
+          200,
+          "GET /api/v1/admin/students?q=STU-2026-0001",
+        ),
+      ) as JsonEnvelope<Array<{ id: string; studentId: string }>>;
+      const student = students.data.find(
+        (entry) => entry.studentId === "STU-2026-0001",
+      );
+      assert.ok(student, "seeded student should be listed");
+      const studentPage = await adminClient.request(`/admin/students/${student.id}`);
+      const studentBody = await expectStatus(
+        studentPage,
+        200,
+        "GET /admin/students/[id]",
+      );
+      assert.match(studentBody, /Aarav Mehta/);
+      assert.match(studentBody, /STU-2026-0001/);
+
+      const teachers = JSON.parse(
+        await expectStatus(
+          await adminClient.request("/api/v1/admin/teachers?q=TCH-0001"),
+          200,
+          "GET /api/v1/admin/teachers?q=TCH-0001",
+        ),
+      ) as JsonEnvelope<Array<{ id: string; teacherId: string }>>;
+      const teacher = teachers.data.find(
+        (entry) => entry.teacherId === "TCH-0001",
+      );
+      assert.ok(teacher, "seeded teacher should be listed");
+      const teacherPage = await adminClient.request(`/admin/teachers/${teacher.id}`);
+      const teacherBody = await expectStatus(
+        teacherPage,
+        200,
+        "GET /admin/teachers/[id]",
+      );
+      assert.match(teacherBody, /Dr\. Ananya Sharma/);
+      assert.match(teacherBody, /TCH-0001/);
+
+      const labs = JSON.parse(
+        await expectStatus(
+          await adminClient.request("/api/v1/admin/labs?q=LAB-PROG-1"),
+          200,
+          "GET /api/v1/admin/labs?q=LAB-PROG-1",
+        ),
+      ) as JsonEnvelope<Array<{ id: string; code: string }>>;
+      const lab = labs.data.find((entry) => entry.code === "LAB-PROG-1");
+      assert.ok(lab, "seeded active lab should be listed");
+      const labPage = await adminClient.request(`/admin/labs/${lab.id}`);
+      const labBody = await expectStatus(labPage, 200, "GET /admin/labs/[id]");
+      assert.match(labBody, /Programming Lab I/);
+      assert.match(labBody, /LAB-PROG-1/);
+    });
+
+    await step("admin management reads and analytics come from the database", async () => {
+      const readJson = async <T>(path: string, label: string): Promise<T> => {
+        const response = await adminClient.request(path);
+        const body = await expectStatus(response, 200, label);
+        return (JSON.parse(body) as JsonEnvelope<T>).data;
+      };
+
+      const departments = await readJson<Array<{ id: string; code: string }>>(
+        "/api/v1/admin/departments",
+        "GET departments",
+      );
+      assert.ok(departments.some((entry) => entry.code === "CSE"));
+      assert.ok(departments.some((entry) => entry.code === "ECE"));
+
+      const sessions = await readJson<
+        Array<{ name: string; isActive: boolean }>
+      >("/api/v1/admin/academic-sessions", "GET academic sessions");
+      assert.ok(
+        sessions.some((entry) => entry.name === "2026-2027" && entry.isActive),
+      );
+
+      const semesters = await readJson<unknown[]>(
+        "/api/v1/admin/semesters",
+        "GET semesters",
+      );
+      assert.ok(semesters.length >= 8, "seeded semesters should be returned");
+      const batches = await readJson<unknown[]>(
+        "/api/v1/admin/batches",
+        "GET batches",
+      );
+      assert.ok(batches.length >= 2, "seeded batches should be returned");
+      const courses = await readJson<unknown[]>(
+        "/api/v1/admin/courses",
+        "GET courses",
+      );
+      assert.ok(courses.length >= 2, "seeded courses should be returned");
+
+      const announcements = await readJson<
+        Array<{ title: string; audience: string }>
+      >("/api/v1/admin/announcements", "GET announcements");
+      assert.ok(
+        announcements.some(
+          (entry) =>
+            entry.title === "Welcome to the 2026-2027 academic session" &&
+            entry.audience === "ALL",
+        ),
+      );
+
+      const auditLogs = await readJson<Array<{ action: string }>>(
+        "/api/v1/admin/audit-logs?pageSize=5",
+        "GET audit logs",
+      );
+      assert.ok(auditLogs.length > 0, "audit logs should be readable");
+
+      const settings = await readJson<{
+        collegeName: string;
+        timezone: string;
+        activeSessionName: string | null;
+        sessions: unknown[];
+      }>("/api/v1/admin/settings", "GET system settings");
+      assert.ok(settings.collegeName.length > 0);
+      assert.ok(settings.timezone.length > 0);
+      assert.equal(settings.activeSessionName, "2026-2027");
+      assert.ok(settings.sessions.length >= 2);
+
+      const options = await readJson<{
+        departments: unknown[];
+        sessions: unknown[];
+        teachers: unknown[];
+        students: unknown[];
+        labs: unknown[];
+      }>("/api/v1/admin/options", "GET admin options");
+      assert.ok(options.departments.length >= 2);
+      assert.ok(options.sessions.length >= 2);
+      assert.ok(options.students.length >= 1);
+      assert.ok(options.labs.length >= 1);
+      assert.ok(Array.isArray(options.teachers));
+
+      const analytics = await readJson<{
+        accounts: { students: { total: number } };
+        labs: { active: number };
+        departmentSummaries: Array<{ code: string }>;
+        labSummaries: Array<{
+          code: string;
+          utilizationPercent: number;
+        }>;
+        submissions: { available: boolean };
+      }>("/api/v1/admin/analytics", "GET admin analytics");
+      assert.ok(analytics.accounts.students.total >= 1);
+      assert.ok(analytics.labs.active >= 1);
+      assert.ok(
+        analytics.departmentSummaries.some((entry) => entry.code === "CSE"),
+      );
+      const labSummary = analytics.labSummaries.find(
+        (entry) => entry.code === "LAB-PROG-1",
+      );
+      assert.ok(labSummary, "lab summary should include LAB-PROG-1");
+      assert.equal(typeof labSummary.utilizationPercent, "number");
+      assert.equal(analytics.submissions.available, false);
+    });
+
+    await step("CSV exports return safe downloadable files", async () => {
+      const exportChecks: Array<[string, string[]]> = [
+        [
+          "/api/v1/admin/students/export",
+          [
+            "Student ID,Roll Number,Name",
+            "STU-2026-0001",
+            "student@collegecodehub.local",
+          ],
+        ],
+        [
+          "/api/v1/admin/teachers/export",
+          ["Teacher ID,Name", "TCH-0001", "teacher@collegecodehub.local"],
+        ],
+        [
+          "/api/v1/admin/labs/export",
+          ["Lab Code,Name", "LAB-PROG-1", "LAB-NET-1"],
+        ],
+      ];
+      for (const [path, markers] of exportChecks) {
+        const response = await adminClient.request(path);
+        assert.equal(response.status, 200, `GET ${path} should return HTTP 200`);
+        assert.match(
+          response.headers.get("content-type") ?? "",
+          /text\/csv/i,
+          `${path} should return text/csv`,
+        );
+        assert.match(
+          response.headers.get("content-disposition") ?? "",
+          /^attachment; filename=".+\.csv"$/,
+          `${path} should return an attachment`,
+        );
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        assert.ok(
+          bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf,
+          `${path} should include a UTF-8 BOM`,
+        );
+        const body = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+        for (const marker of markers) {
+          assert.ok(
+            body.includes(marker),
+            `${path} should include ${JSON.stringify(marker)}`,
+          );
+        }
+      }
+    });
+
+    await step("admin mutations enforce CSRF/JSON and write audit history", async () => {
+      const missingOrigin = await adminClient.request("/api/v1/admin/departments", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          code: "SMK-NOORIGIN",
+          name: "Smoke Missing Origin",
+        }),
+      });
+      const missingOriginBody = await expectStatus(
+        missingOrigin,
+        403,
+        "POST department without origin",
+      );
+      assert.equal(
+        (JSON.parse(missingOriginBody) as ErrorEnvelope).error.code,
+        "CSRF_ORIGIN_MISSING",
+      );
+
+      const wrongType = await adminClient.request("/api/v1/admin/departments", {
+        method: "POST",
+        headers: { origin: baseUrl, "content-type": "text/plain" },
+        body: JSON.stringify({ code: "SMK-WRONGTYPE", name: "Smoke Wrong Type" }),
+      });
+      const wrongTypeBody = await expectStatus(
+        wrongType,
+        415,
+        "POST department with text/plain",
+      );
+      assert.equal(
+        (JSON.parse(wrongTypeBody) as ErrorEnvelope).error.code,
+        "UNSUPPORTED_MEDIA_TYPE",
+      );
+
+      const code = `SMK-${randomUUID().slice(0, 8).toUpperCase()}`;
+      const create = await adminClient.request("/api/v1/admin/departments", {
+        method: "POST",
+        headers: { origin: baseUrl, "content-type": "application/json" },
+        body: JSON.stringify({ code, name: "Smoke Test Department" }),
+      });
+      const createBody = await expectStatus(create, 201, "create smoke department");
+      const created = (JSON.parse(createBody) as JsonEnvelope<{
+        id: string;
+        code: string;
+        name: string;
+      }>).data;
+      smokeDepartmentId = created.id;
+      assert.equal(created.code, code);
+      assert.equal(created.name, "Smoke Test Department");
+
+      const update = await adminClient.request(
+        `/api/v1/admin/departments/${created.id}`,
+        {
+          method: "PATCH",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({ name: "Smoke Test Department Updated" }),
+        },
+      );
+      const updateBody = await expectStatus(update, 200, "update smoke department");
+      const updated = (JSON.parse(updateBody) as JsonEnvelope<{
+        name: string;
+        isActive: boolean;
+      }>).data;
+      assert.equal(updated.name, "Smoke Test Department Updated");
+      assert.equal(updated.isActive, true);
+
+      const auditResponse = await adminClient.request(
+        `/api/v1/admin/audit-logs?q=${encodeURIComponent(created.id)}&pageSize=20`,
+      );
+      const auditBody = await expectStatus(
+        auditResponse,
+        200,
+        "GET audit logs for smoke department",
+      );
+      const auditEntries = (JSON.parse(auditBody) as JsonEnvelope<
+        Array<{ action: string; entityId: string | null }>
+      >).data.filter((entry) => entry.entityId === created.id);
+      assert.ok(
+        auditEntries.some((entry) => entry.action === "DEPARTMENT_CREATED"),
+        "department creation should be audited",
+      );
+      assert.ok(
+        auditEntries.some((entry) => entry.action === "DEPARTMENT_UPDATED"),
+        "department update should be audited",
+      );
+
+      const remove = await adminClient.request(
+        `/api/v1/admin/departments/${created.id}`,
+        {
+          method: "DELETE",
+          headers: { origin: baseUrl },
+        },
+      );
+      await expectStatus(remove, 200, "delete smoke department");
+
+      const afterDelete = await adminClient.request("/api/v1/admin/departments");
+      const afterDeleteBody = await expectStatus(
+        afterDelete,
+        200,
+        "GET departments after delete",
+      );
+      const remaining = (JSON.parse(afterDeleteBody) as JsonEnvelope<
+        Array<{ id: string }>
+      >).data;
+      assert.ok(
+        !remaining.some((entry) => entry.id === created.id),
+        "deleted smoke department should not be listed",
+      );
+
+      const deleteAudit = await adminClient.request(
+        `/api/v1/admin/audit-logs?q=${encodeURIComponent(created.id)}&pageSize=20`,
+      );
+      const deleteAuditBody = await expectStatus(
+        deleteAudit,
+        200,
+        "GET audit logs after department delete",
+      );
+      const deleteAuditEntries = (JSON.parse(deleteAuditBody) as JsonEnvelope<
+        Array<{ action: string; entityId: string | null }>
+      >).data.filter((entry) => entry.entityId === created.id);
+      assert.ok(
+        deleteAuditEntries.some((entry) => entry.action === "DEPARTMENT_DELETED"),
+        "department deletion should be audited",
+      );
+    });
+
     await step("admin cannot reset another super admin's password", async () => {
       assert.ok(adminId, "admin id should be loaded");
       const response = await adminClient.request(
@@ -472,6 +853,26 @@ async function main(): Promise<void> {
       assert.equal(payload.error.code, "FORBIDDEN");
     });
 
+    await step("teacher cannot read admin management APIs or pages", async () => {
+      for (const path of [
+        "/api/v1/admin/departments",
+        "/api/v1/admin/students",
+        "/api/v1/admin/labs",
+        "/api/v1/admin/analytics",
+        "/api/v1/admin/settings",
+        "/api/v1/admin/students/export",
+      ]) {
+        const response = await teacherClient.request(path);
+        const body = await expectStatus(response, 403, `GET ${path} as teacher`);
+        assert.equal((JSON.parse(body) as ErrorEnvelope).error.code, "FORBIDDEN");
+      }
+      await expectRedirect(
+        await teacherClient.request("/admin/labs"),
+        "/teacher/dashboard",
+        "GET /admin/labs as teacher",
+      );
+    });
+
     await step("teacher logout clears the session", async () => {
       const logoutResponse = await teacherClient.logout();
       await expectStatus(logoutResponse, 200, "POST /api/auth/signout");
@@ -521,6 +922,19 @@ async function main(): Promise<void> {
         "/student/dashboard",
         "GET /teacher/dashboard as student",
       );
+    });
+
+    await step("student cannot read admin management APIs", async () => {
+      for (const path of [
+        "/api/v1/admin/students",
+        "/api/v1/admin/labs",
+        "/api/v1/admin/audit-logs",
+        "/api/v1/admin/analytics",
+      ]) {
+        const response = await studentClient.request(path);
+        const body = await expectStatus(response, 403, `GET ${path} as student`);
+        assert.equal((JSON.parse(body) as ErrorEnvelope).error.code, "FORBIDDEN");
+      }
     });
 
     console.log("\nAdmin reset, forced password change, and session invalidation");
@@ -717,6 +1131,7 @@ async function main(): Promise<void> {
     });
   } finally {
     await cleanupThrowawayUser(throwawayUserId, throwawayEmail);
+    await cleanupSmokeDepartment(smokeDepartmentId);
     const rateLimitUserIds = [adminId, throwawayUserId].filter(
       (id): id is string => typeof id === "string",
     );

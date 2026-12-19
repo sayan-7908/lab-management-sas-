@@ -8,10 +8,19 @@ export interface AdminDashboardData {
     teachers: number;
     activeTeachers: number;
     departments: number;
+    activeDepartments: number;
+    batches: number;
+    courses: number;
     labs: number;
     activeLabs: number;
     assignedActiveLabs: number;
+    activeEnrollments: number;
+    activeAnnouncements: number;
   };
+  activeSession: {
+    id: string;
+    name: string;
+  } | null;
   activeLabs: Array<{
     id: string;
     code: string;
@@ -43,15 +52,22 @@ export interface AdminDashboardData {
 }
 
 export async function getAdminDashboardData(): Promise<AdminDashboardData> {
+  const now = new Date();
   const [
     students,
     activeStudents,
     teachers,
     activeTeachers,
     departments,
+    activeDepartments,
+    batches,
+    courses,
     labs,
     activeLabs,
     assignedActiveLabs,
+    activeEnrollments,
+    activeAnnouncements,
+    activeSession,
     activeLabRows,
     recentActivity,
     resettableUsers,
@@ -65,10 +81,24 @@ export async function getAdminDashboardData(): Promise<AdminDashboardData> {
       where: { role: "TEACHER", deletedAt: null, status: "ACTIVE" },
     }),
     prisma.department.count(),
+    prisma.department.count({ where: { isActive: true } }),
+    prisma.batch.count(),
+    prisma.course.count(),
     prisma.lab.count(),
     prisma.lab.count({ where: { status: "ACTIVE" } }),
     prisma.teacherLabAssignment.count({
       where: { unassignedAt: null, lab: { status: "ACTIVE" } },
+    }),
+    prisma.labEnrollment.count({ where: { status: "ACTIVE" } }),
+    prisma.announcement.count({
+      where: {
+        publishedAt: { lte: now },
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+    }),
+    prisma.academicSession.findFirst({
+      where: { isActive: true },
+      select: { id: true, name: true },
     }),
     prisma.lab.findMany({
       where: { status: "ACTIVE" },
@@ -131,10 +161,16 @@ export async function getAdminDashboardData(): Promise<AdminDashboardData> {
       teachers,
       activeTeachers,
       departments,
+      activeDepartments,
+      batches,
+      courses,
       labs,
       activeLabs,
       assignedActiveLabs,
+      activeEnrollments,
+      activeAnnouncements,
     },
+    activeSession,
     activeLabs: activeLabRows.map((lab) => {
       const assignment = lab.teacherAssignments[0];
       return {

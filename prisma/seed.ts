@@ -132,7 +132,7 @@ async function main(): Promise<void> {
     },
   });
 
-  await prisma.course.upsert({
+  const course = await prisma.course.upsert({
     where: { code: "CS201" },
     update: {
       name: "Data Structures",
@@ -147,6 +147,74 @@ async function main(): Promise<void> {
       departmentId: department.id,
       semesterId: semesterThree.id,
       credits: 4,
+      isActive: true,
+    },
+  });
+
+  // Phase 2 demo reference data: a second department, a past session, an ECE
+  // batch, and an ECE course to exercise filters, summaries, and archives.
+  const electronicsDepartment = await prisma.department.upsert({
+    where: { code: "ECE" },
+    update: {
+      name: "Electronics and Communication Engineering",
+      shortName: "ECE",
+      isActive: true,
+    },
+    create: {
+      code: "ECE",
+      name: "Electronics and Communication Engineering",
+      shortName: "ECE",
+      isActive: true,
+    },
+  });
+
+  await prisma.academicSession.upsert({
+    where: { name: "2025-2026" },
+    update: {
+      startDate: new Date("2025-07-01T00:00:00.000Z"),
+      endDate: new Date("2026-06-30T00:00:00.000Z"),
+      isActive: false,
+    },
+    create: {
+      name: "2025-2026",
+      startDate: new Date("2025-07-01T00:00:00.000Z"),
+      endDate: new Date("2026-06-30T00:00:00.000Z"),
+      isActive: false,
+    },
+  });
+
+  await prisma.batch.upsert({
+    where: { code: "2026-ECE-A" },
+    update: {
+      name: "ECE Batch A (2026)",
+      departmentId: electronicsDepartment.id,
+      admissionYear: 2026,
+      entrySessionId: activeSession.id,
+    },
+    create: {
+      code: "2026-ECE-A",
+      name: "ECE Batch A (2026)",
+      departmentId: electronicsDepartment.id,
+      admissionYear: 2026,
+      entrySessionId: activeSession.id,
+    },
+  });
+
+  await prisma.course.upsert({
+    where: { code: "EC201" },
+    update: {
+      name: "Digital Logic Design",
+      departmentId: electronicsDepartment.id,
+      semesterId: semesterThree.id,
+      credits: 3,
+      isActive: true,
+    },
+    create: {
+      code: "EC201",
+      name: "Digital Logic Design",
+      departmentId: electronicsDepartment.id,
+      semesterId: semesterThree.id,
+      credits: 3,
       isActive: true,
     },
   });
@@ -208,7 +276,7 @@ async function main(): Promise<void> {
     },
   });
 
-  await prisma.student.upsert({
+  const student = await prisma.student.upsert({
     where: { userId: studentUser.id },
     update: {
       studentId: "STU-2026-0001",
@@ -280,6 +348,138 @@ async function main(): Promise<void> {
     });
   }
 
+  // A second lab demonstrates the draft lifecycle without adding a second
+  // active assignment; the single active lab remains LAB-PROG-1.
+  await prisma.lab.upsert({
+    where: { code: "LAB-NET-1" },
+    update: {
+      name: "Networking Lab",
+      roomNumber: "B-108",
+      capacity: 30,
+      description:
+        "Draft networking laboratory prepared for future routing and switching practicals.",
+      status: "DRAFT",
+    },
+    create: {
+      code: "LAB-NET-1",
+      name: "Networking Lab",
+      roomNumber: "B-108",
+      capacity: 30,
+      description:
+        "Draft networking laboratory prepared for future routing and switching practicals.",
+      status: "DRAFT",
+    },
+  });
+
+  // -------------------------------------------------------------------------
+  // Phase 2 demo lab operations: batch assignment, enrollment, schedule,
+  // announcement
+  // -------------------------------------------------------------------------
+  await prisma.labBatch.upsert({
+    where: {
+      labId_batchId_academicSessionId: {
+        labId: lab.id,
+        batchId: batch.id,
+        academicSessionId: activeSession.id,
+      },
+    },
+    update: { assignedById: admin.id },
+    create: {
+      labId: lab.id,
+      batchId: batch.id,
+      academicSessionId: activeSession.id,
+      assignedById: admin.id,
+    },
+  });
+
+  await prisma.labEnrollment.upsert({
+    where: {
+      labId_studentId_academicSessionId: {
+        labId: lab.id,
+        studentId: student.id,
+        academicSessionId: activeSession.id,
+      },
+    },
+    update: {
+      status: "ACTIVE",
+      source: "BATCH",
+      batchId: batch.id,
+      droppedAt: null,
+    },
+    create: {
+      labId: lab.id,
+      studentId: student.id,
+      batchId: batch.id,
+      academicSessionId: activeSession.id,
+      status: "ACTIVE",
+      source: "BATCH",
+    },
+  });
+
+  const existingSeedSchedule = await prisma.labSchedule.findFirst({
+    where: {
+      labId: lab.id,
+      academicSessionId: activeSession.id,
+      dayOfWeek: 1,
+      startTime: "09:00",
+      endTime: "11:00",
+    },
+    select: { id: true },
+  });
+  const seedScheduleData = {
+    batchId: batch.id,
+    courseId: course.id,
+    room: "A-204",
+    isActive: true,
+  };
+  if (existingSeedSchedule) {
+    await prisma.labSchedule.update({
+      where: { id: existingSeedSchedule.id },
+      data: seedScheduleData,
+    });
+  } else {
+    await prisma.labSchedule.create({
+      data: {
+        labId: lab.id,
+        academicSessionId: activeSession.id,
+        dayOfWeek: 1,
+        startTime: "09:00",
+        endTime: "11:00",
+        ...seedScheduleData,
+      },
+    });
+  }
+
+  const announcementTitle = "Welcome to the 2026-2027 academic session";
+  const existingSeedAnnouncement = await prisma.announcement.findFirst({
+    where: { title: announcementTitle, createdById: admin.id },
+    select: { id: true },
+  });
+  const seedAnnouncementData = {
+    body: "Programming Lab I is scheduled every Monday from 09:00 to 11:00 in room A-204. Check the lab schedule for updates.",
+    audience: "ALL" as const,
+    role: null,
+    departmentId: null,
+    labId: null,
+    priority: "NORMAL",
+    publishedAt: new Date("2026-07-01T00:00:00.000Z"),
+    expiresAt: new Date("2027-06-30T23:59:59.000Z"),
+  };
+  if (existingSeedAnnouncement) {
+    await prisma.announcement.update({
+      where: { id: existingSeedAnnouncement.id },
+      data: { title: announcementTitle, ...seedAnnouncementData },
+    });
+  } else {
+    await prisma.announcement.create({
+      data: {
+        title: announcementTitle,
+        ...seedAnnouncementData,
+        createdById: admin.id,
+      },
+    });
+  }
+
   // -------------------------------------------------------------------------
   // Minimal system settings
   // -------------------------------------------------------------------------
@@ -322,6 +522,7 @@ async function main(): Promise<void> {
   console.log(`  Super admin     : ${admin.email} (password from SEED_ADMIN_PASSWORD)`);
   console.log(`  Demo teacher    : ${DEMO_TEACHER_EMAIL} (password from SEED_DEMO_PASSWORD)`);
   console.log(`  Demo student    : ${DEMO_STUDENT_EMAIL} (password from SEED_DEMO_PASSWORD)`);
+  console.log("  Demo data       : 2 departments, 2 sessions, 2 labs (1 active, 1 draft), lab batch/enrollment/schedule, 1 announcement");
   console.log("  Existing account passwords are preserved when the seed is re-run.");
 }
 

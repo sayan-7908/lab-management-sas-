@@ -55,6 +55,10 @@ async function snapshotCounts() {
     settings,
     students,
     teachers,
+    labBatches,
+    labEnrollments,
+    labSchedules,
+    announcements,
   ] = await Promise.all([
     prisma.user.count(),
     prisma.department.count(),
@@ -68,6 +72,10 @@ async function snapshotCounts() {
     prisma.systemSetting.count(),
     prisma.student.count(),
     prisma.teacher.count(),
+    prisma.labBatch.count(),
+    prisma.labEnrollment.count(),
+    prisma.labSchedule.count(),
+    prisma.announcement.count(),
   ]);
   return {
     users,
@@ -82,6 +90,10 @@ async function snapshotCounts() {
     settings,
     students,
     teachers,
+    labBatches,
+    labEnrollments,
+    labSchedules,
+    announcements,
   };
 }
 
@@ -119,17 +131,21 @@ describe("database seed", () => {
 
     const expectedCounts = {
       users: 3,
-      departments: 1,
+      departments: 2,
       semesters: 8,
-      academicSessions: 1,
-      batches: 1,
-      courses: 1,
-      labs: 1,
+      academicSessions: 2,
+      batches: 2,
+      courses: 2,
+      labs: 2,
       assignments: 1,
       activeAssignments: 1,
       settings: 3,
       students: 1,
       teachers: 1,
+      labBatches: 1,
+      labEnrollments: 1,
+      labSchedules: 1,
+      announcements: 1,
     };
     expect(await snapshotCounts()).toEqual(expectedCounts);
 
@@ -169,6 +185,11 @@ describe("database seed", () => {
     });
     expect(activeSession.name).toBe("2026-2027");
 
+    const draftLab = await prisma.lab.findUniqueOrThrow({
+      where: { code: "LAB-NET-1" },
+    });
+    expect(draftLab.status).toBe("DRAFT");
+
     const activeAssignment = await prisma.teacherLabAssignment.findFirstOrThrow({
       where: { unassignedAt: null },
       include: { lab: true, teacher: true },
@@ -177,6 +198,24 @@ describe("database seed", () => {
     expect(activeAssignment.lab.status).toBe("ACTIVE");
     expect(activeAssignment.teacher.teacherId).toBe("TCH-0001");
     expect(activeAssignment.assignedById).toBe(admin!.id);
+
+    const enrollment = await prisma.labEnrollment.findFirstOrThrow({
+      include: { lab: true, student: true },
+    });
+    expect(enrollment.lab.code).toBe("LAB-PROG-1");
+    expect(enrollment.student.studentId).toBe("STU-2026-0001");
+    expect(enrollment.status).toBe("ACTIVE");
+    expect(enrollment.source).toBe("BATCH");
+
+    const schedule = await prisma.labSchedule.findFirstOrThrow();
+    expect(schedule.dayOfWeek).toBe(1);
+    expect(schedule.startTime).toBe("09:00");
+    expect(schedule.endTime).toBe("11:00");
+    expect(schedule.isActive).toBe(true);
+
+    const announcement = await prisma.announcement.findFirstOrThrow();
+    expect(announcement.audience).toBe("ALL");
+    expect(announcement.createdById).toBe(admin!.id);
 
     const settings = await prisma.systemSetting.findMany({ orderBy: { key: "asc" } });
     expect(settings.map((setting) => setting.key)).toEqual([

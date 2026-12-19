@@ -38,7 +38,7 @@ Verification summary:
 
 ## Phase 2 — Super Admin Organization and Lab Management
 
-**Status:** Not started — requires explicit approval after Phase 1 review.
+**Status:** Complete — verified 2026-12-19.
 
 **Goal:** The super admin can run the entire academic and lab setup from real database-backed screens.
 
@@ -62,6 +62,15 @@ Acceptance criteria:
 - Super admin sees all labs; teachers and students cannot access admin APIs.
 - All counts are database-derived.
 - Sensitive mutations create audit entries.
+
+Verification summary:
+
+- `npm run verify` passes: ESLint, TypeScript strict typecheck, unit tests (10 files / 110 tests), integration tests (10 files / 47 tests against PostgreSQL 17 and Redis), and production build.
+- Prisma migration `20261219102838_phase2_lab_management` is applied; transactional services and the Phase 1 partial unique indexes enforce one active teacher per lab and one active lab per teacher. Attempts to assign a second teacher or assign a teacher to a second lab fail safely.
+- Seed runs successfully and remains idempotent; it adds Phase 2 demo data (a second department, a past academic session, a second batch and course, draft lab `LAB-NET-1`, lab batch, enrollment, schedule, and a global announcement) while preserving existing accounts and passwords.
+- HTTP smoke test (`npm run smoke`) passes 28 checks against the production server, including all Phase 2 admin pages, live admin API reads and analytics, CSV exports with UTF-8 BOM and formula-injection protection, CSRF/JSON enforcement, audit history, and teacher/student denial from admin APIs.
+- Submission analytics is intentionally an explicit `available: false` placeholder until the Phase 4 submission schema ships; no synthetic metrics are displayed.
+- Local services used for verification: embedded PostgreSQL 17.12 (port 5433) and Redis 3.0.504 because Docker/WSL was unavailable in the local environment. Docker image/Compose execution for the Phase 2 migration and stack remains pending and must be checked on a Docker-capable host. CI uses PostgreSQL 17 and Redis 7 services.
 
 ## Phase 3 — Teacher Dashboard, Assignments, and Question Authoring
 

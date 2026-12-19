@@ -159,7 +159,7 @@ export function ResetPasswordPanel({ users }: { users: ResettableUser[] }) {
         <EmptyState
           icon={UserRound}
           title="No student or teacher accounts yet"
-          description="Accounts appear here once students and teachers are created. Full user management arrives in Phase 2."
+          description="Accounts appear here once students and teachers are created from the Students or Teachers screens."
         />
       ) : (
         <ul className="divide-y divide-border rounded-lg border">

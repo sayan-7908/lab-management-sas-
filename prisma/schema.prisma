@@ -29,6 +29,24 @@ enum LabStatus {
   ARCHIVED
 }
 
+enum EnrollmentStatus {
+  ACTIVE
+  DROPPED
+  COMPLETED
+}
+
+enum EnrollmentSource {
+  BATCH
+  MANUAL
+}
+
+enum AnnouncementAudience {
+  ALL
+  ROLE
+  DEPARTMENT
+  LAB
+}
+
 model User {
   id                  String     @id @default(uuid()) @db.Uuid
   name                String
@@ -47,11 +65,13 @@ model User {
   createdAt           DateTime   @default(now())
   updatedAt           DateTime   @updatedAt
 
-  student            Student?
-  teacher            Teacher?
-  labAssignmentsMade TeacherLabAssignment[] @relation("LabAssignmentsMade")
-  auditLogs          AuditLog[]
-  settingsUpdated    SystemSetting[]        @relation("SettingsUpdatedBy")
+  student              Student?
+  teacher              Teacher?
+  labAssignmentsMade   TeacherLabAssignment[] @relation("LabAssignmentsMade")
+  labBatchesAssigned   LabBatch[]             @relation("LabBatchesAssigned")
+  announcementsCreated Announcement[]         @relation("AnnouncementsCreated")
+  auditLogs            AuditLog[]
+  settingsUpdated      SystemSetting[]        @relation("SettingsUpdatedBy")
 
   @@index([role, status])
   @@index([deletedAt])
@@ -73,6 +93,8 @@ model Student {
   department      Department @relation(fields: [departmentId], references: [id], onDelete: Restrict)
   currentSemester Semester   @relation(fields: [currentSemesterId], references: [id], onDelete: Restrict)
   batch           Batch?     @relation(fields: [batchId], references: [id], onDelete: SetNull)
+
+  enrollments LabEnrollment[]
 
   @@unique([departmentId, rollNumber])
   @@index([departmentId])
@@ -106,10 +128,11 @@ model Department {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  students Student[]
-  teachers Teacher[]
-  batches  Batch[]
-  courses  Course[]
+  students      Student[]
+  teachers      Teacher[]
+  batches       Batch[]
+  courses       Course[]
+  announcements Announcement[]
 }
 
 model AcademicSession {
@@ -121,7 +144,10 @@ model AcademicSession {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  batches Batch[]
+  batches        Batch[]
+  labBatches     LabBatch[]
+  labEnrollments LabEnrollment[]
+  labSchedules   LabSchedule[]
 }
 
 model Semester {
@@ -145,9 +171,12 @@ model Batch {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  department   Department       @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  entrySession AcademicSession? @relation(fields: [entrySessionId], references: [id], onDelete: SetNull)
-  students     Student[]
+  department     Department       @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  entrySession   AcademicSession? @relation(fields: [entrySessionId], references: [id], onDelete: SetNull)
+  students       Student[]
+  labBatches     LabBatch[]
+  labEnrollments LabEnrollment[]
+  labSchedules   LabSchedule[]
 
   @@index([departmentId, admissionYear])
 }
@@ -166,6 +195,8 @@ model Course {
   department Department @relation(fields: [departmentId], references: [id], onDelete: Restrict)
   semester   Semester?  @relation(fields: [semesterId], references: [id], onDelete: SetNull)
 
+  labSchedules LabSchedule[]
+
   @@index([departmentId])
 }
 
@@ -181,6 +212,10 @@ model Lab {
   updatedAt   DateTime  @updatedAt
 
   teacherAssignments TeacherLabAssignment[]
+  batches            LabBatch[]
+  enrollments        LabEnrollment[]
+  schedules          LabSchedule[]
+  announcements      Announcement[]
 
   @@index([status])
 }
@@ -209,6 +244,79 @@ model TeacherLabAssignment {
   @@index([labId, unassignedAt])
   @@index([teacherId, unassignedAt])
   @@index([unassignedAt])
+}
+
+/// Batches attached to a lab for an academic session. Adding a batch may
+/// bulk-create LabEnrollment rows for the students in that batch.
+model LabBatch {
+  id                String   @id @default(uuid()) @db.Uuid
+  labId             String   @db.Uuid
+  batchId           String   @db.Uuid
+  academicSessionId String   @db.Uuid
+  assignedById      String   @db.Uuid
+  createdAt         DateTime @default(now())
+
+  lab             Lab             @relation(fields: [labId], references: [id], onDelete: Restrict)
+  batch           Batch           @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  academicSession AcademicSession @relation(fields: [academicSessionId], references: [id], onDelete: Restrict)
+  assignedBy      User            @relation("LabBatchesAssigned", fields: [assignedById], references: [id], onDelete: Restrict)
+
+  @@unique([labId, batchId, academicSessionId])
+  @@index([labId, academicSessionId])
+  @@index([batchId])
+}
+
+/// Student enrollment in a lab for an academic session. Enrollment is
+/// independent of the student's department; batchId is a snapshot at
+/// enrollment time. Unique per (labId, studentId, academicSessionId).
+model LabEnrollment {
+  id                String           @id @default(uuid()) @db.Uuid
+  labId             String           @db.Uuid
+  studentId         String           @db.Uuid
+  batchId           String           @db.Uuid
+  academicSessionId String           @db.Uuid
+  status            EnrollmentStatus @default(ACTIVE)
+  source            EnrollmentSource @default(MANUAL)
+  enrolledAt        DateTime         @default(now())
+  droppedAt         DateTime?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  lab             Lab             @relation(fields: [labId], references: [id], onDelete: Restrict)
+  student         Student         @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  batch           Batch           @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  academicSession AcademicSession @relation(fields: [academicSessionId], references: [id], onDelete: Restrict)
+
+  @@unique([labId, studentId, academicSessionId])
+  @@index([labId, status])
+  @@index([studentId, status])
+  @@index([batchId])
+  @@index([academicSessionId])
+}
+
+/// Weekly lab schedule slot. dayOfWeek uses ISO numbering (1 = Monday,
+/// 7 = Sunday). Times are stored as HH:mm strings in the college timezone.
+model LabSchedule {
+  id                String   @id @default(uuid()) @db.Uuid
+  labId             String   @db.Uuid
+  batchId           String?  @db.Uuid
+  courseId          String?  @db.Uuid
+  academicSessionId String   @db.Uuid
+  dayOfWeek         Int
+  startTime         String   @db.VarChar(5)
+  endTime           String   @db.VarChar(5)
+  room              String?
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  lab             Lab             @relation(fields: [labId], references: [id], onDelete: Restrict)
+  batch           Batch?          @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  course          Course?         @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  academicSession AcademicSession @relation(fields: [academicSessionId], references: [id], onDelete: Restrict)
+
+  @@index([labId, dayOfWeek])
+  @@index([academicSessionId])
 }
 
 model AuditLog {
@@ -241,4 +349,32 @@ model SystemSetting {
   updatedAt   DateTime @updatedAt
 
   updatedBy User? @relation("SettingsUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+}
+
+/// Admin-authored announcement. Audience determines which optional target is
+/// required: ROLE -> role, DEPARTMENT -> departmentId, LAB -> labId.
+/// Notification fan-out arrives in Phase 6.
+model Announcement {
+  id           String               @id @default(uuid()) @db.Uuid
+  title        String
+  body         String
+  audience     AnnouncementAudience
+  role         Role?
+  departmentId String?              @db.Uuid
+  labId        String?              @db.Uuid
+  priority     String               @default("NORMAL")
+  publishedAt  DateTime             @default(now())
+  expiresAt    DateTime?
+  createdById  String               @db.Uuid
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  createdBy  User        @relation("AnnouncementsCreated", fields: [createdById], references: [id], onDelete: Restrict)
+  department Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  lab        Lab?        @relation(fields: [labId], references: [id], onDelete: Restrict)
+
+  @@index([audience, publishedAt])
+  @@index([publishedAt])
+  @@index([departmentId])
+  @@index([labId])
 }

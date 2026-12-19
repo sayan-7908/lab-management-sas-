@@ -25,10 +25,10 @@ export function SidebarPanel({
       <SidebarNav role={role} onNavigate={onNavigate} />
       <div className="border-t border-sidebar-border px-5 py-4">
         <p className="text-xs font-medium text-sidebar-foreground/80">
-          Phase 1 foundation
+          Phase 2 administration
         </p>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          Secure access, roles, and core academic data are live.
+          Organization, people, labs, announcements, and audit logs are live.
         </p>
       </div>
     </div>

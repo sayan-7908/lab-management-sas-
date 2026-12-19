@@ -1,6 +1,6 @@
 # College Code Hub — Architecture Proposal
 
-> Status: **approved (Phase 0 complete)**. Phase 1 foundation is implemented and verified; Phases 2–7 have not started. See `docs/roadmap.md` for phase gates and verification notes.
+> Status: **approved (Phase 0 complete)**. Phases 1–2 are implemented and verified; Phases 3–7 have not started. See `docs/roadmap.md` for phase gates and verification notes.
 
 ## 1. Executive Summary
 
@@ -627,5 +627,5 @@ These defaults were approved with the architecture and remain in effect unless e
 
 Architecture, database design, and phase plan were approved on 2026-12-19 with the instruction to proceed with **Phase 1 only** using Docker Compose.
 
-- Phase 1 is implemented and verified (see `docs/roadmap.md`).
-- Phase 2 has not started and requires explicit continuation approval.
+- Phases 1–2 are implemented and verified (see `docs/roadmap.md`).
+- Phase 3 has not started and requires explicit continuation approval.

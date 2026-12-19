@@ -2,7 +2,7 @@
 
 A lab-centric coding and laboratory management platform for colleges, built with Next.js App Router, TypeScript, PostgreSQL, Prisma, Redis, Auth.js, and Argon2id.
 
-**Current status:** Phase 1 (Foundation, Database, Authentication, RBAC, Layouts) is complete and verified. Phase 2 has not started and requires explicit approval. See [`docs/roadmap.md`](docs/roadmap.md) for the phase plan.
+**Current status:** Phase 1 (Foundation, Database, Authentication, RBAC, Layouts) and Phase 2 (Super Admin Organization and Lab Management) are complete and verified. Phase 3 has not started and requires explicit approval. See [`docs/roadmap.md`](docs/roadmap.md) for the phase plan.
 
 ## Phase 1 overview
 
@@ -14,6 +14,15 @@ A lab-centric coding and laboratory management platform for colleges, built with
 - **Live dashboards:** every statistic and list is queried from PostgreSQL; empty states are shown when no records exist.
 - **Operations:** `/api/v1/health` readiness endpoint, structured JSON logging, request IDs, consistent API envelopes/errors, same-origin and JSON content-type checks on mutating APIs, and audit logging.
 - **Quality:** unit tests, integration tests against PostgreSQL/Redis, an end-to-end HTTP smoke test, CI, and Docker Compose/Dockerfile configuration.
+
+## Phase 2 overview
+
+- **Academic setup:** database-backed CRUD for departments, academic sessions (single active session), semesters, batches, and courses with safe in-use deletion checks.
+- **Student and teacher management:** create, edit, activate/deactivate, search, filter, assign department/semester/batch, generated unique IDs, temporary-password onboarding, and profile pages.
+- **Lab management:** create/edit/archive labs with draft and active states, one primary teacher assignment enforced by transactions and partial unique indexes, batch assignment and enrollment management, weekly schedules with overlap prevention, and archived labs kept read-only.
+- **Announcements and settings:** targeted announcements (all, role, department, lab) with priority and publish/expiry windows; system settings for college name, IANA timezone, and active academic session.
+- **Analytics and exports:** live counts for accounts, academics, labs, enrollments, announcements, department summaries, and lab utilization; CSV exports for students, teachers, and labs with spreadsheet formula-injection neutralization. Submission analytics is explicitly marked unavailable until Phase 4.
+- **Audit and security:** every `/admin/*` page and `/api/v1/admin/*` endpoint requires server-side `SUPER_ADMIN` authorization; mutations enforce same-origin and JSON checks and write audit entries; a read-only audit log page supports search, filters, pagination, and metadata inspection.
 
 ## Tech stack
 
@@ -95,7 +104,7 @@ Point `DATABASE_URL` and `TEST_DATABASE_URL` in `.env` at `127.0.0.1:5433` (inst
 | Teacher | `teacher@collegecodehub.local` | `SEED_DEMO_PASSWORD` |
 | Student | `student@collegecodehub.local` | `SEED_DEMO_PASSWORD` |
 
-The seed also creates the CSE department, 8 semesters, the active `2026-2027` academic session, a batch, a course, the active lab `LAB-PROG-1` assigned to the demo teacher, and minimal system settings. It is idempotent and preserves existing account passwords when re-run. It refuses to run with `NODE_ENV=production` unless `ALLOW_PRODUCTION_SEED=true` is set explicitly.
+The seed also creates Phase 2 demo data: CSE and ECE departments, 8 semesters, the active `2026-2027` and inactive `2025-2026` academic sessions, CSE and ECE batches and courses, the active lab `LAB-PROG-1` assigned to the demo teacher, a draft `LAB-NET-1` lab, a lab batch, an active student enrollment, a weekly lab schedule, a global announcement, and minimal system settings. It is idempotent and preserves existing account passwords when re-run. It refuses to run with `NODE_ENV=production` unless `ALLOW_PRODUCTION_SEED=true` is set explicitly.
 
 ## Environment variables
 
@@ -140,9 +149,9 @@ The seed also creates the CSE department, 8 semesters, the active `2026-2027` ac
 
 ## Testing
 
-- **Unit tests** (`tests/unit`): Argon2id hashing/verification/rehash detection, validation schemas, role/callback/redirect rules, session validity logic, rate limiter stores (including Lua script parsing and fallback), API errors/CSRF/content-type/request-body helpers, and formatting helpers.
-- **Integration tests** (`tests/integration`): database constraints (partial unique indexes, checks, lower-email uniqueness), credential authentication/lockout/rate limiting/rehash/audit, password change and admin reset with `sessionVersion` invalidation, dashboard queries, idempotent seeding, and live Redis rate limiting. Tests run sequentially, apply migrations to the test database, truncate application tables between tests, and refuse to run unless the database name contains `test`. The live Redis suite skips itself if Redis is unreachable.
-- **Smoke test** (`scripts/smoke-test.ts`): run `npm run build && npm run start` in one terminal, then `npm run smoke` in another (or set `SMOKE_BASE_URL` if the server is elsewhere). It verifies health, public/protected redirects, login/logout for all roles, cross-role page/API denials, admin reset, forced password change, CSRF/content-type enforcement, session invalidation, and CSRF cookie handling with a cookie jar. It creates and removes one throwaway student account and requires the seeded admin and demo credentials in `.env`.
+- **Unit tests** (`tests/unit`): Argon2id hashing/verification/rehash detection, validation schemas (including Phase 2 admin payloads and query filters), role/callback/redirect rules, session validity logic, rate limiter stores (including Lua script parsing and fallback), API errors/CSRF/content-type/request-body helpers, admin route auth/CSRF wrappers, query parsing, CSV escaping/formula neutralization, and formatting helpers.
+- **Integration tests** (`tests/integration`): database constraints (partial unique indexes, checks, lower-email uniqueness), credential authentication/lockout/rate limiting/rehash/audit, password change and admin reset with `sessionVersion` invalidation, Phase 2 admin reference data, student/teacher management, lab lifecycle and one-teacher/one-lab enforcement, enrollments/schedules, announcements/settings/audit logs/analytics/CSV exports, dashboard queries, idempotent seeding, and live Redis rate limiting. Tests run sequentially, apply migrations to the test database, truncate application tables between tests, and refuse to run unless the database name contains `test`. The live Redis suite skips itself if Redis is unreachable.
+- **Smoke test** (`scripts/smoke-test.ts`): run `npm run build && npm run start` in one terminal, then `npm run smoke` in another (or set `SMOKE_BASE_URL` if the server is elsewhere). It verifies health, public/protected redirects, login/logout for all roles, cross-role page/API denials (including teacher/student denials from admin management APIs), Phase 2 admin pages and live data, analytics, CSV exports, CSRF/content-type enforcement, audited department create/update/delete, admin reset, forced password change, session invalidation, and CSRF cookie handling with a cookie jar. It creates and removes one throwaway student account and one throwaway department (including their audit entries) and requires the seeded admin and demo credentials in `.env`.
 
 ## Docker
 
@@ -173,7 +182,7 @@ docker compose run --rm -e NODE_ENV=development migrate npm run db:seed
 
 The `migrate` service uses the builder image (with Prisma CLI and seed tooling); `web` runs the minimal Next.js standalone output as a non-root user. PostgreSQL and Redis are not published to the host in `docker-compose.yml`; the web app is published on `APP_PORT` (default 3000). The web container health check calls `/api/v1/health`.
 
-> Note: Docker execution could not be performed in the local development environment used to build Phase 1 because Docker Desktop/WSL was unavailable. Compose files and the Dockerfile were YAML-validated, and the standalone output was packaged and smoke-tested outside the repo, but the Docker image build and Compose stack still need to be run once on a Docker-capable host.
+> Note: Docker execution could not be performed in the local development environment used to build Phases 1–2 because Docker Desktop/WSL was unavailable. Compose files and the Dockerfile were YAML-validated, and the standalone output was packaged and smoke-tested outside the repo, but the Docker image build and Compose stack (including the Phase 2 migration) still need to be run once on a Docker-capable host.
 
 ## CI
 
@@ -190,5 +199,5 @@ The `migrate` service uses the builder image (with Prisma CLI and seed tooling);
 ## Documentation
 
 - [`docs/architecture.md`](docs/architecture.md) — approved architecture and RBAC/deployment decisions
-- [`docs/database.md`](docs/database.md) — schema design and Phase 1 implementation status
-- [`docs/roadmap.md`](docs/roadmap.md) — phase plan; Phase 1 verification summary and Phase 2 gate
+- [`docs/database.md`](docs/database.md) — schema design and implementation status through Phase 2
+- [`docs/roadmap.md`](docs/roadmap.md) — phase plan; Phase 1–2 verification summaries and Phase 3 gate

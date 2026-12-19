@@ -25,10 +25,16 @@ describe("dashboard services", () => {
       teachers: 0,
       activeTeachers: 0,
       departments: 0,
+      activeDepartments: 0,
+      batches: 0,
+      courses: 0,
       labs: 0,
       activeLabs: 0,
       assignedActiveLabs: 0,
+      activeEnrollments: 0,
+      activeAnnouncements: 0,
     });
+    expect(admin.activeSession).toBeNull();
     expect(admin.activeLabs).toEqual([]);
     expect(admin.recentActivity).toEqual([]);
     expect(admin.resettableUsers).toEqual([]);
@@ -167,9 +173,18 @@ describe("dashboard services", () => {
       teachers: 2,
       activeTeachers: 1,
       departments: 1,
+      activeDepartments: 1,
+      batches: 1,
+      courses: 0,
       labs: 2,
       activeLabs: 1,
       assignedActiveLabs: 1,
+      activeEnrollments: 0,
+      activeAnnouncements: 0,
+    });
+    expect(adminData.activeSession).toEqual({
+      id: session.id,
+      name: "2026-2027",
     });
 
     expect(adminData.activeLabs).toEqual([

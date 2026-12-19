@@ -1,10 +1,15 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import {
+  BookOpen,
   Building2,
+  CalendarRange,
   FlaskConical,
   GraduationCap,
   KeyRound,
+  Megaphone,
   ScrollText,
+  UserCheck,
   Users,
 } from "lucide-react";
 import { ResetPasswordPanel } from "@/components/admin/reset-password-panel";
@@ -52,6 +57,14 @@ export default async function AdminDashboardPage() {
       <PageHeader
         title={`Welcome back, ${getFirstName(user.name)}`}
         description="Live counts from the college database, active lab coverage, and recent account activity."
+        actions={
+          <Badge variant={data.activeSession ? "info" : "warning"}>
+            <CalendarRange />
+            {data.activeSession
+              ? `Active session: ${data.activeSession.name}`
+              : "No active academic session"}
+          </Badge>
+        }
       />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -73,7 +86,7 @@ export default async function AdminDashboardPage() {
           hint={
             counts.departments === 0
               ? "No departments configured yet"
-              : "Academic departments on record"
+              : `${counts.activeDepartments} active of ${counts.departments} departments`
           }
           icon={Building2}
         />
@@ -82,6 +95,37 @@ export default async function AdminDashboardPage() {
           value={counts.labs}
           hint={`${counts.activeLabs} active of ${counts.labs} total labs`}
           icon={FlaskConical}
+        />
+      </div>
+
+      <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          label="Active enrollments"
+          value={counts.activeEnrollments}
+          hint="Students actively enrolled in labs"
+          icon={UserCheck}
+        />
+        <StatCard
+          label="Batches & courses"
+          value={`${counts.batches} / ${counts.courses}`}
+          hint={`${counts.batches} batches · ${counts.courses} courses configured`}
+          icon={BookOpen}
+        />
+        <StatCard
+          label="Announcements"
+          value={counts.activeAnnouncements}
+          hint="Currently published and unexpired"
+          icon={Megaphone}
+        />
+        <StatCard
+          label="Active session"
+          value={data.activeSession?.name ?? "—"}
+          hint={
+            data.activeSession
+              ? "Used for batches, lab enrollments, and schedules"
+              : "Activate a session in Academic Setup"
+          }
+          icon={CalendarRange}
         />
       </div>
 
@@ -106,7 +150,15 @@ export default async function AdminDashboardPage() {
               <EmptyState
                 icon={FlaskConical}
                 title="No active labs yet"
-                description="Active labs and their responsible teachers will appear here once they are created and activated."
+                description="Create a lab, assign a responsible teacher, and activate it from Labs."
+                action={
+                  <Link
+                    href="/admin/labs"
+                    className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+                  >
+                    Manage labs
+                  </Link>
+                }
               />
             ) : (
               <ul className="space-y-3">
@@ -117,9 +169,12 @@ export default async function AdminDashboardPage() {
                   >
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-sm font-medium text-foreground">
+                        <Link
+                          href={`/admin/labs/${lab.id}`}
+                          className="text-sm font-medium text-foreground hover:underline"
+                        >
                           {lab.name}
-                        </p>
+                        </Link>
                         <Badge variant="outline" className="font-mono">
                           {lab.code}
                         </Badge>
@@ -149,7 +204,8 @@ export default async function AdminDashboardPage() {
             )}
             {counts.activeLabs > data.activeLabs.length && (
               <p className="mt-4 text-xs text-muted-foreground">
-                Showing {data.activeLabs.length} of {counts.activeLabs} active labs.
+                Showing {data.activeLabs.length} of {counts.activeLabs} active
+                labs.
               </p>
             )}
           </CardContent>
@@ -195,6 +251,12 @@ export default async function AdminDashboardPage() {
                 ))}
               </ul>
             )}
+            <Link
+              href="/admin/audit-logs"
+              className="mt-4 inline-block text-xs font-medium text-primary underline-offset-4 hover:underline"
+            >
+              View all audit logs
+            </Link>
           </CardContent>
         </Card>
       </div>
@@ -214,8 +276,9 @@ export default async function AdminDashboardPage() {
         <CardContent>
           <ResetPasswordPanel users={data.resettableUsers} />
           <p className="mt-4 text-xs text-muted-foreground">
-            Showing up to 12 student and teacher accounts, ordered by name. Full
-            user management arrives in Phase 2.
+            Showing up to 12 student and teacher accounts, ordered by name. Use
+            the Students or Teachers screens to create, edit, and deactivate
+            accounts.
           </p>
         </CardContent>
       </Card>

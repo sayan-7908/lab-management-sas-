@@ -9,6 +9,10 @@ const STATUS_STYLES: Record<
   SUSPENDED: { label: "Suspended", variant: "destructive" },
   DRAFT: { label: "Draft", variant: "muted" },
   ARCHIVED: { label: "Archived", variant: "warning" },
+  DROPPED: { label: "Dropped", variant: "warning" },
+  COMPLETED: { label: "Completed", variant: "info" },
+  BATCH: { label: "Batch", variant: "info" },
+  MANUAL: { label: "Manual", variant: "muted" },
 };
 
 export function StatusBadge({ status }: { status: string }) {

@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   Building2,
   ChartColumn,
   ClipboardList,
@@ -28,16 +29,21 @@ export interface NavItem {
 export const ROLE_NAV: Record<AppRole, NavItem[]> = {
   SUPER_ADMIN: [
     { label: "Dashboard", href: "/admin/dashboard", icon: LayoutDashboard },
-    { label: "Students", icon: Users, phase: "Phase 2" },
-    { label: "Teachers", icon: GraduationCap, phase: "Phase 2" },
-    { label: "Departments", icon: Building2, phase: "Phase 2" },
-    { label: "Labs", icon: FlaskConical, phase: "Phase 2" },
+    { label: "Students", href: "/admin/students", icon: Users },
+    { label: "Teachers", href: "/admin/teachers", icon: GraduationCap },
+    { label: "Departments", href: "/admin/departments", icon: Building2 },
+    {
+      label: "Academic Setup",
+      href: "/admin/academic-setup",
+      icon: BookOpen,
+    },
+    { label: "Labs", href: "/admin/labs", icon: FlaskConical },
     { label: "Assignments", icon: ClipboardList, phase: "Phase 3" },
     { label: "Problem Bank", icon: LibraryBig, phase: "Phase 3" },
-    { label: "Analytics", icon: ChartColumn, phase: "Phase 6" },
-    { label: "Announcements", icon: Megaphone, phase: "Phase 6" },
-    { label: "Audit Logs", icon: ScrollText, phase: "Phase 2" },
-    { label: "Settings", icon: Settings, phase: "Phase 2" },
+    { label: "Analytics", href: "/admin/analytics", icon: ChartColumn },
+    { label: "Announcements", href: "/admin/announcements", icon: Megaphone },
+    { label: "Audit Logs", href: "/admin/audit-logs", icon: ScrollText },
+    { label: "Settings", href: "/admin/settings", icon: Settings },
     { label: "Profile", href: "/admin/profile", icon: UserRound },
   ],
   TEACHER: [

@@ -7,6 +7,10 @@ export const TEST_PASSWORD = "Test#Password123";
 const APP_TABLES = [
   "AuditLog",
   "SystemSetting",
+  "Announcement",
+  "LabSchedule",
+  "LabEnrollment",
+  "LabBatch",
   "TeacherLabAssignment",
   "Student",
   "Teacher",

@@ -1,6 +1,6 @@
 # College Code Hub — Database Design
 
-> Status: **Phase 1 subset implemented** in `prisma/schema.prisma` and migration `prisma/migrations/20261219084629_init_phase1`. The live Phase 1 schema covers `User`, `Student`, `Teacher`, `Department`, `AcademicSession`, `Semester`, `Batch`, `Course`, `Lab`, `TeacherLabAssignment`, `AuditLog`, and `SystemSetting`. The remaining models and enums in this document are the approved design for Phases 2–6 and will be added through committed migrations when those phases begin.
+> Status: **Phase 2 subset implemented** in `prisma/schema.prisma` through migrations `prisma/migrations/20261219084629_init_phase1` and `prisma/migrations/20261219102838_phase2_lab_management`. The live schema covers the Phase 1 models (`User`, `Student`, `Teacher`, `Department`, `AcademicSession`, `Semester`, `Batch`, `Course`, `Lab`, `TeacherLabAssignment`, `AuditLog`, `SystemSetting`) plus the Phase 2 models `LabBatch`, `LabEnrollment`, `LabSchedule`, and `Announcement` and their enums. The remaining models and enums in this document are the approved design for Phases 3–6 and will be added through committed migrations when those phases begin.
 
 ## 1. Conventions
 
@@ -298,7 +298,7 @@ CREATE UNIQUE INDEX "TeacherLabAssignment_active_teacher_key"
   WHERE "unassignedAt" IS NULL;
 ```
 
-A check constraint `TeacherLabAssignment_timeline_check` also requires `unassignedAt IS NULL OR unassignedAt >= assignedAt`. The *exactly one active assignment for an ACTIVE lab* rule is enforced transactionally by the lab activation service when lab management ships in Phase 2.
+A check constraint `TeacherLabAssignment_timeline_check` also requires `unassignedAt IS NULL OR unassignedAt >= assignedAt`. The Phase 2 lab services enforce that an active lab has one responsible teacher (activation is rejected without one; reassignment closes the old assignment and creates the new one in one serializable transaction), while the partial unique indexes prevent a second active teacher on a lab or a second active lab for a teacher.
 
 Indexes: `labId`, `teacherId`, `unassignedAt`.
 
@@ -673,11 +673,17 @@ Implemented in the Phase 1 migration (`20261219084629_init_phase1`):
 - `User_email_lower_key` uniquely indexes `lower(email)` for case-insensitive email uniqueness alongside the normalized lowercase email column.
 - `Semester_number_range_check` restricts semesters to 1–8, and `Lab_capacity_positive_check` requires lab capacity to be positive.
 
+Implemented in the Phase 2 migration (`20261219102838_phase2_lab_management`):
+
+- `LabBatch_labId_batchId_academicSessionId_key` prevents duplicate batch assignment per lab and session.
+- `LabEnrollment_labId_studentId_academicSessionId_key` prevents duplicate enrollment per lab, student, and session.
+- `LabEnrollment_dropped_at_check` requires `droppedAt` to be null for `ACTIVE` enrollments and non-null for `DROPPED`/`COMPLETED` enrollments.
+- `LabSchedule_day_of_week_check` restricts schedules to days 1–7, and `LabSchedule_time_format_check` enforces `HH:mm` format with `startTime < endTime`.
+- `Announcement_audience_target_check` enforces audience-specific targeting (role, department, or lab), `Announcement_priority_check` restricts priorities, and `Announcement_expiry_check` requires expiry after publish time.
+- Service-level rules enforce a responsible teacher before lab activation and reject overlapping active schedules per lab, session, and day.
+
 Full approved design (later phases):
 
-- Partial unique indexes on active `TeacherLabAssignment` enforce the one-teacher-per-lab rule.
-- Active labs require an active teacher assignment, checked in the activation transaction.
-- `LabEnrollment` unique `(labId, studentId, academicSessionId)` prevents duplicate enrollment.
 - `AssignmentBatch` controls targeted batches; no rows means the whole lab.
 - `AssignmentQuestion` is unique per assignment/problem and per assignment/order.
 - `TestCase` order is unique per problem.
@@ -699,14 +705,15 @@ Full approved design (later phases):
 
 ## 7. Seed Strategy
 
-### Phase 1 seed (implemented)
+### Implemented seed (Phases 1–2)
 
 `prisma/seed.ts` is idempotent, environment-driven, prints no passwords, and refuses to run when `NODE_ENV=production` unless `ALLOW_PRODUCTION_SEED=true`. It creates or updates:
 
 - Super admin from `SEED_ADMIN_EMAIL`, `SEED_ADMIN_NAME`, and `SEED_ADMIN_PASSWORD`.
 - Demo teacher (`teacher@collegecodehub.local`) and demo student (`student@collegecodehub.local`) accounts with `SEED_DEMO_PASSWORD`.
-- CSE department, all 8 semesters, the active `2026-2027` academic session, a batch, and a course for Semester 3.
-- Active lab `LAB-PROG-1` with exactly one active `TeacherLabAssignment` for the demo teacher.
+- CSE and ECE departments, all 8 semesters, the active `2026-2027` and inactive `2025-2026` academic sessions, two batches, and two courses for Semester 3.
+- Active lab `LAB-PROG-1` with exactly one active `TeacherLabAssignment` for the demo teacher, plus draft lab `LAB-NET-1`.
+- A lab batch, an active student lab enrollment from that batch, a weekly lab schedule, and a global announcement.
 - Minimal college system settings (`college.name`, `college.timezone`, `college.academicSession`).
 
 Existing account passwords are preserved when the seed is re-run.
@@ -718,9 +725,9 @@ Development seed data will expand to include real relational records:
 - 4 departments (CSE, AI/ML, BCA, and one additional department).
 - 6 physical labs, each with exactly one teacher.
 - 6 teacher accounts, 12 batches, 60 students.
-- Academic session, semesters, courses, lab schedules, lab batches, and enrollments.
+- Additional academic sessions, semesters, courses, schedules, batches, and enrollments.
 - Public and lab-scoped problems with templates and visible/hidden tests.
 - Draft, published, and archived assignments with batch targeting.
-- Real submissions, grades, announcements, and notifications.
+- Real submissions, grades, notifications, and additional targeted announcements.
 
 Seed data will be idempotent, environment-gated, and will not contain hard-coded dashboard statistics. Production deployment will not run the demo seed automatically.
