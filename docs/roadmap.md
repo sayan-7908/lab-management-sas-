@@ -1,0 +1,208 @@
+# College Code Hub — Phase Plan
+
+> This roadmap follows the requested seven phases. Each phase ends with a working vertical slice, database migration(s), seed updates, tests, and a short verification report. No phase is considered complete if its features are UI-only.
+
+## Phase 1 — Foundation, Database, Authentication, RBAC, Layouts
+
+**Status:** Complete — verified 2026-12-19.
+
+**Goal:** A secure, runnable application skeleton with real authentication and role-aware shells.
+
+Deliverables:
+
+- Initialize Next.js App Router, TypeScript strict mode, Tailwind CSS, shadcn/ui, Lucide, and the shared design system.
+- Configure Prisma, PostgreSQL, Redis, environment validation, and Docker development services.
+- Implement the initial schema for users, students, teachers, departments, semesters, academic sessions, batches, courses, labs, and teacher-lab assignments.
+- Add Auth.js Credentials authentication with Argon2id, JWT sessions, session versioning, password change, and admin-issued temporary passwords.
+- Add server-side route protection and resource policy foundations.
+- Add base rate limiting, structured logging, request IDs, error handling, and audit-log infrastructure.
+- Build role-specific dashboard layouts, sidebars, top bars, theme toggle, loading skeletons, empty states, and error states.
+- Seed the super admin and minimal reference data.
+- Add CI for lint, typecheck, unit tests, Prisma validation, and build.
+
+Acceptance criteria:
+
+- Login, logout, first-login password change, and session invalidation work against PostgreSQL.
+- A student, teacher, and super admin are redirected to their correct shells.
+- Cross-role page/API access is blocked server-side.
+- The application starts from a clean clone using the documented commands.
+- No dashboard statistic is hard-coded; Phase 1 shells show empty states until real data exists.
+
+Verification summary:
+
+- `npm run verify` passes: ESLint, TypeScript strict typecheck, unit tests (6 files / 71 tests), integration tests (6 files / 31 tests against PostgreSQL 17 and Redis), and production build.
+- Prisma schema validates, migration `20261219084629_init_phase1` is applied, and `prisma migrate status` reports the database schema is up to date.
+- Seed runs successfully and is idempotent across repeated runs; existing passwords are preserved.
+- HTTP smoke test (`npm run smoke`) passes 22 checks against the production server, including login/logout for all three roles, cross-role page and API denials, CSRF/content-type enforcement, admin-issued temporary password, forced password change, and immediate session invalidation. It also passes against a packaged Next.js standalone bundle.
+- Local services used for verification: embedded PostgreSQL 17.12 (port 5433) and Redis 3.0.504 because Docker/WSL was unavailable in the local environment. `docker-compose.yml`, `docker-compose.dev.yml`, `docker/web.Dockerfile`, and the PostgreSQL init script are authored and YAML-validated, but Docker image/Compose execution has not been run locally and must be checked on a Docker-capable host. CI uses PostgreSQL 17 and Redis 7 services.
+
+## Phase 2 — Super Admin Organization and Lab Management
+
+**Status:** Not started — requires explicit approval after Phase 1 review.
+
+**Goal:** The super admin can run the entire academic and lab setup from real database-backed screens.
+
+Deliverables:
+
+- Super Admin dashboard counts from live queries.
+- Student management: create, edit, deactivate, search, filter, assign department/semester/batch, view profile and coding performance.
+- Teacher management: create, unique teacher ID generation, department assignment, activate/deactivate, profile.
+- Departments, academic sessions, semesters, courses, and batches.
+- Lab management: create/edit/archive labs, assign one primary teacher, assign lab batches, enroll students, schedule labs.
+- Enforce one teacher per lab and one lab per teacher transactionally and with partial unique indexes.
+- Admin audit log for account, lab, enrollment, and assignment changes.
+- Global announcements and system settings for college profile, active session, and timezone.
+- CSV export for admin student/teacher/lab lists.
+- Real admin analytics: totals, active/inactive accounts, submissions, and department/lab summaries where data exists.
+
+Acceptance criteria:
+
+- An active lab always has exactly one teacher; attempts to assign a second teacher or a teacher to a second lab fail safely.
+- Lab enrollment is independent of department.
+- Super admin sees all labs; teachers and students cannot access admin APIs.
+- All counts are database-derived.
+- Sensitive mutations create audit entries.
+
+## Phase 3 — Teacher Dashboard, Assignments, and Question Authoring
+
+**Goal:** A teacher can manage their own lab’s assignments and coding questions end-to-end.
+
+Deliverables:
+
+- Teacher dashboard with assigned lab, active students, active assignments, pending evaluation, completion, and performance from live data.
+- Teacher lab roster, batch filters, enrollment read-only view, and lab schedule view.
+- Assignment CRUD with title, description, instructions, start/deadline, batch targeting, marks, late policy, and draft/published/archived states.
+- Question authoring: problem details, difficulty, examples, constraints, starter templates for Python/C/C++/Java/JavaScript, visible and hidden test cases, time/memory limits.
+- Publish validation: at least one visible test, at least one hidden test, starter code, valid limits, and valid deadlines.
+- Immutability after publish, with audited super-admin override.
+- Teacher submission and student-progress views scoped to their lab.
+- Super-admin assignment monitoring and override screens.
+- Server-side tests for teacher cross-lab denial.
+
+Acceptance criteria:
+
+- A teacher can only access their own lab and its students.
+- Draft content is invisible to students.
+- Hidden test cases are visible only to the owning teacher and super admin.
+- A teacher cannot create an assignment for another lab.
+- Publishing a valid assignment makes it visible to the correct targeted students.
+
+## Phase 4 — Student Experience, Monaco Workspace, and Judge0
+
+**Goal:** Students can browse problems, write code, run sample/custom input, and submit against real tests.
+
+Deliverables:
+
+- Student dashboard with real solved count, submissions, acceptance rate, streak, deadlines, recent activity, and progress.
+- Student problem list and LeetCode-inspired problem detail/workspace.
+- Monaco Editor with language selection, starter code, formatting-safe layout, resizable panels, and mobile tabs.
+- Run with sample tests or custom input; Submit with all tests.
+- Submission API, BullMQ worker, Judge0 CE integration, polling, and result display.
+- Support Python, C, C++, Java, and JavaScript with real Judge0 language IDs.
+- Verdict display, compilation errors, runtime errors, execution time, memory, and visible test results.
+- Hidden test results reduced to pass/fail metadata.
+- Submission history and own-submission detail pages.
+- Rate limits, source-size limits, and queue backpressure.
+
+Acceptance criteria:
+
+- A real Judge0 execution succeeds for every supported language.
+- Code is never executed in the Next.js process.
+- Students cannot see hidden inputs, expected outputs, or hidden raw output.
+- A student cannot read another student’s submission.
+- Run-only executions do not affect progress or scores.
+- The workspace is usable at desktop, tablet, and mobile widths.
+
+## Phase 5 — Automatic Grading, Assignment Evaluation, and Progress
+
+**Goal:** Assignment submissions become trustworthy scores with an auditable evaluation workflow.
+
+Deliverables:
+
+- Automatic question grading based on accepted submissions.
+- Deadline enforcement and configurable late penalty.
+- Assignment grade recalculation on submission and deadline changes.
+- Teacher gradebook: auto score, final score, feedback, late status, not-submitted list, and manual review.
+- Marks adjustment with required reason and audit history.
+- Student assignment detail, question completion, marks, and feedback.
+- Progress tracking by difficulty, daily activity, acceptance rate, and streaks.
+- Teacher CSV/PDF export for lab performance and assignment results.
+- Tests for late policy, grade recalculations, and mark-adjustment permissions.
+
+Acceptance criteria:
+
+- Scores are derived from real accepted submissions and assignment policies.
+- Teachers cannot alter marks outside their lab.
+- Every manual adjustment is attributable and auditable.
+- Late submissions follow the assignment’s configured policy.
+- A student can never modify marks or see another student’s grade.
+
+## Phase 6 — Leaderboards, Analytics, Notifications, Search, and Reports
+
+**Goal:** The platform becomes operationally useful at college scale.
+
+Deliverables:
+
+- College, department, lab, weekly, monthly, and all-time leaderboards.
+- Student rank display and rank snapshots.
+- Difficulty-weighted points, assignment points, and consistency scoring with configurable weights.
+- Admin analytics: department performance, lab performance, rankings, completion, submission trends, weekly/monthly activity.
+- Teacher analytics scoped to their lab.
+- In-app notifications, unread counts, announcement fan-out, and deadline reminders.
+- Global search with role-scoped results.
+- CSV and PDF reports for admin and teacher scopes.
+- Recharts dashboards backed by real aggregate queries.
+- Cache invalidation and scheduled snapshot jobs.
+
+Acceptance criteria:
+
+- Leaderboard formula tests pass and rankings match calculated data.
+- Weekly/monthly windows use the configured timezone.
+- Notifications deduplicate reminders.
+- Search never returns content outside the viewer’s scope.
+- Export files contain only authorized data and are safe from CSV formula injection.
+- No chart, card, or report uses fake or hard-coded values.
+
+## Phase 7 — Security Hardening, Performance, Accessibility, and Deployment
+
+**Goal:** Production readiness.
+
+Deliverables:
+
+- Full IDOR/permission test matrix.
+- Hidden-test leakage tests on every student-facing response.
+- CSRF/origin tests, XSS sanitization tests, login lockout, and rate-limit tests.
+- CSP, security headers, secure cookies, and environment validation audit.
+- Database index review and query-plan review for dashboards, submissions, and leaderboards.
+- Load test for submission queue and dashboard queries.
+- Responsive QA across mobile, tablet, laptop, and desktop.
+- Accessibility pass: keyboard navigation, focus management, labels, contrast, reduced motion.
+- Docker production images for web and worker.
+- Docker Compose deployment with isolated Judge0, health checks, backups, and restore instructions.
+- Complete README, `.env.example`, migration instructions, seed instructions, demo accounts, and operational runbook.
+- Final acceptance test of all three roles and the complete student-to-submission-to-grade flow.
+
+Acceptance criteria:
+
+- Lint, typecheck, unit, integration, and E2E suites pass.
+- A clean Docker deployment starts successfully.
+- Security checklist is complete with no known critical/high findings.
+- README allows a new developer to run the system without tribal knowledge.
+- The final platform uses PostgreSQL for every dashboard statistic and workflow.
+
+## Cross-Phase Definition of Done
+
+Every phase must include:
+
+1. Prisma migration(s), not manual schema edits.
+2. Server-side authorization checks for new resources.
+3. Zod validation for every mutation.
+4. Loading, empty, and error states for new screens.
+5. Unit/integration tests for critical logic.
+6. Seed data updates where needed.
+7. No hard-coded business metrics.
+8. A short verification report with commands and results.
+
+## Working Agreement
+
+After architecture approval, implementation starts with Phase 1 only. Each subsequent phase will be built on top of the previous working slice. If a dependency or deployment constraint changes the plan, it will be raised before changing the architecture.

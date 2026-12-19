@@ -1,0 +1,56 @@
+# Local development infrastructure.
+# Usage:
+#   docker compose -f docker-compose.dev.yml up -d
+#   npm run db:migrate:deploy
+#   npm run db:seed
+#   npm run dev
+#
+# The Next.js app runs on the host with npm; only PostgreSQL and Redis are
+# containerized. The init script creates `college_code_hub_test` on first boot.
+
+name: college-code-hub-dev
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: college-code-hub-postgres-dev
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-college_code_hub}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_dev_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-college_code_hub}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  redis:
+    image: redis:7-alpine
+    container_name: college-code-hub-redis-dev
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_dev_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 3s
+
+volumes:
+  postgres_dev_data:
+  redis_dev_data:

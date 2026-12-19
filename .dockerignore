@@ -1,0 +1,28 @@
+# Dependencies and build outputs (rebuilt inside the image)
+node_modules
+.next
+out
+build
+coverage
+test-results
+playwright-report
+*.tsbuildinfo
+next-env.d.ts
+
+# Local services, logs, and scratch data
+.local
+*.log
+
+# Secrets and local environment overrides
+.env
+.env.*
+!.env.example
+
+# Version control and CI
+.git
+.gitignore
+.github
+
+# Tooling caches
+.eslintcache
+.DS_Store

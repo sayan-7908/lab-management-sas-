@@ -1,0 +1,726 @@
+# College Code Hub — Database Design
+
+> Status: **Phase 1 subset implemented** in `prisma/schema.prisma` and migration `prisma/migrations/20261219084629_init_phase1`. The live Phase 1 schema covers `User`, `Student`, `Teacher`, `Department`, `AcademicSession`, `Semester`, `Batch`, `Course`, `Lab`, `TeacherLabAssignment`, `AuditLog`, and `SystemSetting`. The remaining models and enums in this document are the approved design for Phases 2–6 and will be added through committed migrations when those phases begin.
+
+## 1. Conventions
+
+- PostgreSQL with Prisma ORM.
+- Primary keys are UUIDs (`@default(uuid())`) to avoid sequential ID enumeration.
+- Human-readable identifiers are separate unique fields: `Student.studentId`, `Teacher.teacherId`, `Lab.code`, `Problem.slug`, etc.
+- All timestamps are stored in UTC. Display uses the configured college timezone.
+- All tables include `createdAt` and `updatedAt` unless explicitly marked as append-only.
+- Monetary values are not needed. Marks are integer points to avoid floating-point rounding.
+- Sensitive records are archived/deactivated instead of hard-deleted. Graded academic history must remain auditable.
+- Raw SQL is limited to reviewed migrations and parameterized analytics queries.
+- `citext` or a lower-email unique index will make email comparisons case-insensitive.
+
+## 2. Enums
+
+```text
+Role                    SUPER_ADMIN | TEACHER | STUDENT
+UserStatus              ACTIVE | INACTIVE | SUSPENDED
+LabStatus               DRAFT | ACTIVE | ARCHIVED
+Difficulty              EASY | MEDIUM | HARD
+Language                PYTHON | C | CPP | JAVA | JAVASCRIPT
+ProblemStatus           DRAFT | PUBLISHED | ARCHIVED
+ProblemVisibility       PUBLIC | LAB | ASSIGNMENT
+AssignmentStatus        DRAFT | PUBLISHED | ARCHIVED
+SubmissionStatus        PENDING | RUNNING | ACCEPTED | WRONG_ANSWER |
+                        TIME_LIMIT_EXCEEDED | MEMORY_LIMIT_EXCEEDED |
+                        COMPILATION_ERROR | RUNTIME_ERROR | SYSTEM_ERROR
+EnrollmentStatus        ACTIVE | DROPPED | COMPLETED
+EnrollmentSource        BATCH | MANUAL
+GradeStatus             PENDING | AUTO_GRADED | NEEDS_REVIEW | REVIEWED
+LeaderboardScope        COLLEGE | DEPARTMENT | LAB
+LeaderboardPeriod       ALL_TIME | WEEKLY | MONTHLY
+AnnouncementAudience    ALL | ROLE | DEPARTMENT | LAB
+NotificationType        DEADLINE | ANNOUNCEMENT | GRADE | SUBMISSION | SYSTEM
+```
+
+`AuditLog.action` is a controlled string (for example `STUDENT_CREATED`, `LAB_TEACHER_CHANGED`, `MARKS_ADJUSTED`) so new audited actions do not require an enum migration.
+
+## 3. ER Diagram
+
+```mermaid
+erDiagram
+    USER ||--o| STUDENT : has
+    USER ||--o| TEACHER : has
+    USER ||--o{ TEACHER_LAB_ASSIGNMENT : assigns
+    USER ||--o{ PROBLEM : creates
+    USER ||--o{ ASSIGNMENT : creates
+    USER ||--o{ ASSIGNMENT_GRADE : grades
+    USER ||--o{ MARKS_ADJUSTMENT : adjusts
+    USER ||--o{ ANNOUNCEMENT : creates
+    USER ||--o{ NOTIFICATION : receives
+    USER ||--o{ AUDIT_LOG : acts
+    USER ||--o{ SYSTEM_SETTING : updates
+
+    DEPARTMENT ||--o{ STUDENT : contains
+    DEPARTMENT ||--o{ TEACHER : contains
+    DEPARTMENT ||--o{ BATCH : contains
+    DEPARTMENT ||--o{ COURSE : offers
+    DEPARTMENT ||--o{ ANNOUNCEMENT : targets
+
+    SEMESTER ||--o{ STUDENT : current
+    SEMESTER ||--o{ COURSE : contains
+
+    ACADEMIC_SESSION ||--o{ BATCH : entry
+    ACADEMIC_SESSION ||--o{ LAB_BATCH : scopes
+    ACADEMIC_SESSION ||--o{ LAB_ENROLLMENT : scopes
+    ACADEMIC_SESSION ||--o{ LAB_SCHEDULE : scopes
+
+    BATCH ||--o{ STUDENT : groups
+    BATCH ||--o{ LAB_BATCH : assigned
+    BATCH ||--o{ LAB_ENROLLMENT : enrolled
+    BATCH ||--o{ ASSIGNMENT_BATCH : targeted
+    BATCH ||--o{ LAB_SCHEDULE : scheduled
+
+    COURSE ||--o{ ASSIGNMENT : contextualizes
+    COURSE ||--o{ LAB_SCHEDULE : scheduled
+
+    LAB ||--o{ TEACHER_LAB_ASSIGNMENT : staffed_by
+    LAB ||--o{ LAB_BATCH : hosts
+    LAB ||--o{ LAB_ENROLLMENT : contains
+    LAB ||--o{ LAB_SCHEDULE : schedules
+    LAB ||--o{ ASSIGNMENT : owns
+    LAB ||--o{ PROBLEM : scopes
+    LAB ||--o{ ANNOUNCEMENT : targets
+
+    TEACHER ||--o{ TEACHER_LAB_ASSIGNMENT : assigned
+    TEACHER_LAB_ASSIGNMENT }o--|| LAB : to_lab
+    TEACHER_LAB_ASSIGNMENT }o--|| TEACHER : to_teacher
+    TEACHER_LAB_ASSIGNMENT }o--|| USER : assigned_by
+
+    LAB_BATCH }o--|| LAB : in
+    LAB_BATCH }o--|| BATCH : for
+    LAB_BATCH }o--|| ACADEMIC_SESSION : during
+
+    LAB_ENROLLMENT }o--|| LAB : in
+    LAB_ENROLLMENT }o--|| STUDENT : for
+    LAB_ENROLLMENT }o--|| BATCH : from
+    LAB_ENROLLMENT }o--|| ACADEMIC_SESSION : during
+
+    LAB_SCHEDULE }o--|| LAB : in
+    LAB_SCHEDULE }o--o| BATCH : for
+    LAB_SCHEDULE }o--o| COURSE : for
+    LAB_SCHEDULE }o--|| ACADEMIC_SESSION : during
+
+    ASSIGNMENT ||--o{ ASSIGNMENT_BATCH : targets
+    ASSIGNMENT ||--o{ ASSIGNMENT_QUESTION : contains
+    ASSIGNMENT ||--o{ ASSIGNMENT_GRADE : has
+    ASSIGNMENT_BATCH }o--|| BATCH : for
+    ASSIGNMENT_BATCH }o--|| ASSIGNMENT : in
+    ASSIGNMENT }o--|| LAB : owned_by
+    ASSIGNMENT }o--o| COURSE : for
+    ASSIGNMENT }o--|| USER : created_by
+
+    ASSIGNMENT_QUESTION }o--|| ASSIGNMENT : in
+    ASSIGNMENT_QUESTION }o--|| PROBLEM : asks
+    ASSIGNMENT_QUESTION ||--o{ SUBMISSION : attempted
+    ASSIGNMENT_QUESTION ||--o{ QUESTION_GRADE : graded
+
+    PROBLEM ||--o{ PROBLEM_TEMPLATE : has
+    PROBLEM ||--o{ TEST_CASE : has
+    PROBLEM ||--o{ SUBMISSION : receives
+    PROBLEM ||--o{ STUDENT_PROGRESS : tracks
+    PROBLEM }o--o| LAB : scoped_to
+    PROBLEM }o--|| USER : created_by
+
+    TEST_CASE ||--o{ SUBMISSION_RESULT : evaluates
+    SUBMISSION ||--o{ SUBMISSION_RESULT : contains
+    SUBMISSION }o--|| STUDENT : by
+    SUBMISSION }o--|| PROBLEM : for
+    SUBMISSION }o--o| ASSIGNMENT_QUESTION : context
+    SUBMISSION }o--o| LAB : snapshot_lab
+
+    STUDENT ||--o{ STUDENT_PROGRESS : progresses
+    STUDENT ||--o{ ASSIGNMENT_GRADE : receives
+    STUDENT ||--o{ SUBMISSION : makes
+    STUDENT ||--o{ LEADERBOARD : ranked
+
+    ASSIGNMENT_GRADE ||--o{ QUESTION_GRADE : contains
+    ASSIGNMENT_GRADE ||--o{ MARKS_ADJUSTMENT : adjusted
+    QUESTION_GRADE ||--o{ MARKS_ADJUSTMENT : adjusted
+    QUESTION_GRADE }o--o| SUBMISSION : accepted_from
+
+    ANNOUNCEMENT ||--o{ NOTIFICATION : produces
+    ANNOUNCEMENT }o--o| DEPARTMENT : targets
+    ANNOUNCEMENT }o--o| LAB : targets
+```
+
+## 4. Model Specifications
+
+### Identity and academic structure
+
+#### User
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| name | string | required |
+| email | string | unique, lowercase |
+| passwordHash | string | required, never serialized |
+| role | Role | required |
+| status | UserStatus | default ACTIVE |
+| phone | string? | optional |
+| avatarUrl | string? | optional |
+| lastLoginAt | datetime? | optional |
+| failedLoginAttempts | int | default 0 |
+| lockedUntil | datetime? | optional |
+| sessionVersion | int | default 0 |
+| mustChangePassword | boolean | default true |
+| deletedAt | datetime? | soft delete |
+
+Indexes: `(role, status)`, `deletedAt`, unique lower-case email.
+
+#### Student
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| userId | UUID | unique FK User |
+| studentId | string | unique, human-readable |
+| departmentId | UUID | FK Department |
+| currentSemesterId | UUID | FK Semester |
+| batchId | UUID? | FK Batch |
+| rollNumber | string? | optional |
+| admissionYear | int | required |
+
+Indexes: `departmentId`, `batchId`, `currentSemesterId`, unique `(departmentId, rollNumber)` when roll number is present.
+
+#### Teacher
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| userId | UUID | unique FK User |
+| teacherId | string | unique, human-readable |
+| departmentId | UUID | FK Department |
+| designation | string? | optional |
+| joiningDate | date? | optional |
+
+Index: `departmentId`.
+
+#### Department
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| code | string | unique |
+| name | string | unique |
+| shortName | string? | optional |
+| isActive | boolean | default true |
+
+#### AcademicSession
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| name | string | unique, e.g. `2026-2027` |
+| startDate | date | required |
+| endDate | date | required |
+| isActive | boolean | default false |
+
+Partial unique index: only one row may have `isActive = true`.
+
+#### Semester
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| number | int | unique, 1–8 |
+| label | string | required |
+
+#### Batch
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| code | string | unique |
+| name | string | required |
+| departmentId | UUID | FK Department |
+| admissionYear | int | required |
+| entrySessionId | UUID? | FK AcademicSession |
+
+Index: `(departmentId, admissionYear)`.
+
+#### Course
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| code | string | unique |
+| name | string | required |
+| departmentId | UUID | FK Department |
+| semesterId | UUID? | FK Semester |
+| credits | int? | optional |
+| isActive | boolean | default true |
+
+### Labs and enrollment
+
+#### Lab
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| code | string | unique |
+| name | string | required |
+| roomNumber | string | required |
+| capacity | int | required |
+| description | text? | optional |
+| status | LabStatus | default DRAFT |
+
+Index: `status`.
+
+A lab in `ACTIVE` status must have exactly one active `TeacherLabAssignment`.
+
+#### TeacherLabAssignment
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| labId | UUID | FK Lab |
+| teacherId | UUID | FK Teacher |
+| assignedById | UUID | FK User (super admin) |
+| assignedAt | datetime | default now |
+| unassignedAt | datetime? | optional |
+| reason | text? | optional |
+
+Partial unique indexes, added in the Phase 1 SQL migration:
+
+```sql
+CREATE UNIQUE INDEX "TeacherLabAssignment_active_lab_key"
+  ON "TeacherLabAssignment" ("labId")
+  WHERE "unassignedAt" IS NULL;
+
+CREATE UNIQUE INDEX "TeacherLabAssignment_active_teacher_key"
+  ON "TeacherLabAssignment" ("teacherId")
+  WHERE "unassignedAt" IS NULL;
+```
+
+A check constraint `TeacherLabAssignment_timeline_check` also requires `unassignedAt IS NULL OR unassignedAt >= assignedAt`. The *exactly one active assignment for an ACTIVE lab* rule is enforced transactionally by the lab activation service when lab management ships in Phase 2.
+
+Indexes: `labId`, `teacherId`, `unassignedAt`.
+
+This gives the required cardinality:
+
+- one active teacher per lab;
+- one active lab per teacher;
+- complete assignment history retained.
+
+#### LabBatch
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| labId | UUID | FK Lab |
+| batchId | UUID | FK Batch |
+| academicSessionId | UUID | FK AcademicSession |
+| assignedById | UUID | FK User |
+| createdAt | datetime | default now |
+
+Unique: `(labId, batchId, academicSessionId)`.
+
+#### LabEnrollment
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| labId | UUID | FK Lab |
+| studentId | UUID | FK Student |
+| batchId | UUID | FK Batch, snapshot at enrollment |
+| academicSessionId | UUID | FK AcademicSession |
+| status | EnrollmentStatus | default ACTIVE |
+| source | EnrollmentSource | default MANUAL |
+| enrolledAt | datetime | default now |
+| droppedAt | datetime? | optional |
+
+Unique: `(labId, studentId, academicSessionId)`.
+Indexes: `(labId, status)`, `(studentId, status)`.
+
+Adding a `LabBatch` may bulk-create enrollments for the batch. Individual enrollment is also supported.
+
+#### LabSchedule
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| labId | UUID | FK Lab |
+| batchId | UUID? | FK Batch |
+| courseId | UUID? | FK Course |
+| academicSessionId | UUID | FK AcademicSession |
+| dayOfWeek | int | 1–7 |
+| startTime | string | `HH:mm` |
+| endTime | string | `HH:mm` |
+| room | string? | optional |
+| isActive | boolean | default true |
+
+Index: `(labId, dayOfWeek)`.
+
+### Assignments and problems
+
+#### Assignment
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| labId | UUID | FK Lab |
+| createdById | UUID | FK User |
+| courseId | UUID? | FK Course |
+| title | string | required |
+| description | text | markdown |
+| instructions | text? | optional |
+| startAt | datetime | required |
+| dueAt | datetime | required, after startAt |
+| status | AssignmentStatus | default DRAFT |
+| allowLateSubmission | boolean | default false |
+| latePenaltyPercent | int | 0–100, default 0 |
+| publishedAt | datetime? | optional |
+| archivedAt | datetime? | optional |
+
+Indexes: `(labId, status, dueAt)`, `createdById`.
+
+#### AssignmentBatch
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| assignmentId | UUID | FK Assignment |
+| batchId | UUID | FK Batch |
+
+Unique: `(assignmentId, batchId)`.
+
+No rows means the assignment targets the whole lab. Otherwise, only students whose lab enrollment batch is targeted can access it.
+
+#### AssignmentQuestion
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| assignmentId | UUID | FK Assignment |
+| problemId | UUID | FK Problem |
+| order | int | required |
+| points | int | required, > 0 |
+
+Unique: `(assignmentId, problemId)`, `(assignmentId, order)`.
+
+Published assignment questions and their test cases are locked against edits; super-admin override is audited.
+
+#### Problem
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| slug | string | unique |
+| title | string | required |
+| description | text | sanitized markdown |
+| inputFormat | text? | optional |
+| outputFormat | text? | optional |
+| constraints | text? | optional |
+| difficulty | Difficulty | required |
+| visibility | ProblemVisibility | required |
+| status | ProblemStatus | default DRAFT |
+| labId | UUID? | FK Lab; null for public/global problems |
+| createdById | UUID | FK User |
+| timeLimitMs | int | default 2000 |
+| memoryLimitKb | int | default 262144 |
+
+Indexes: `(labId, status)`, `difficulty`, `visibility`; trigram index on title.
+
+#### ProblemTemplate
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| problemId | UUID | FK Problem |
+| language | Language | required |
+| starterCode | text | required |
+
+Unique: `(problemId, language)`.
+
+#### TestCase
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| problemId | UUID | FK Problem |
+| input | text | required |
+| expectedOutput | text | required |
+| explanation | text? | optional |
+| isHidden | boolean | default true |
+| order | int | required |
+
+Unique: `(problemId, order)`.
+Index: `(problemId, isHidden, order)`.
+
+Hidden test case content is never included in student-facing DTOs.
+
+### Submissions, progress, and grading
+
+#### Submission
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| studentId | UUID | FK Student |
+| problemId | UUID | FK Problem |
+| assignmentQuestionId | UUID? | FK AssignmentQuestion |
+| labId | UUID? | FK Lab, snapshot for assignment submissions |
+| language | Language | required |
+| sourceCode | text | required, max enforced in API |
+| customInput | text? | run-only |
+| isRunOnly | boolean | default false |
+| status | SubmissionStatus | default PENDING |
+| judgeToken | string? | internal only |
+| compileOutput | text? | internal/teacher-visible |
+| stdout | text? | run-only/custom run |
+| stderr | text? | sanitized before student display |
+| executionTimeMs | int? | optional |
+| memoryKb | int? | optional |
+| passedTests | int? | optional |
+| totalTests | int? | optional |
+| submittedAt | datetime | default now |
+| completedAt | datetime? | optional |
+
+Indexes: `(studentId, submittedAt)`, `(problemId, status)`, `(assignmentQuestionId)`, `(labId, submittedAt)`, `status`.
+
+Run-only submissions are excluded from progress, grades, and leaderboards.
+
+#### SubmissionResult
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| submissionId | UUID | FK Submission |
+| testCaseId | UUID? | FK TestCase; null for custom runs |
+| order | int | required |
+| verdict | SubmissionStatus | required |
+| isHiddenSnapshot | boolean | required |
+| executionTimeMs | int? | optional |
+| memoryKb | int? | optional |
+| stdout | text? | internal; redacted for hidden tests |
+| stderr | text? | internal; redacted for hidden tests |
+| createdAt | datetime | default now |
+
+Index: `submissionId`.
+
+For student responses, hidden result rows expose only order, verdict, time, and memory. Hidden input, expected output, stdout, and stderr are omitted.
+
+#### StudentProgress
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| studentId | UUID | FK Student |
+| problemId | UUID | FK Problem |
+| status | string | `ATTEMPTED` or `SOLVED` |
+| attempts | int | default 0 |
+| acceptedCount | int | default 0 |
+| bestSubmissionId | UUID? | FK Submission |
+| firstSolvedAt | datetime? | optional |
+| lastAttemptedAt | datetime | required |
+
+Unique: `(studentId, problemId)`.
+Index: `(studentId, status)`.
+
+#### AssignmentGrade
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| assignmentId | UUID | FK Assignment |
+| studentId | UUID | FK Student |
+| autoScore | int | default 0 |
+| finalScore | int | default 0 |
+| feedback | text? | teacher feedback |
+| status | GradeStatus | default PENDING |
+| isLate | boolean | default false |
+| gradedById | UUID? | FK User |
+| finalizedAt | datetime? | optional |
+
+Unique: `(assignmentId, studentId)`.
+
+#### QuestionGrade
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| assignmentGradeId | UUID | FK AssignmentGrade |
+| assignmentQuestionId | UUID | FK AssignmentQuestion |
+| autoScore | int | default 0 |
+| finalScore | int | default 0 |
+| feedback | text? | optional |
+| acceptedSubmissionId | UUID? | FK Submission |
+| evaluatedAt | datetime | required |
+
+Unique: `(assignmentGradeId, assignmentQuestionId)`.
+
+#### MarksAdjustment
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| assignmentGradeId | UUID? | FK AssignmentGrade |
+| questionGradeId | UUID? | FK QuestionGrade |
+| previousScore | int | required |
+| newScore | int | required |
+| reason | text | required |
+| adjustedById | UUID | FK User |
+| createdAt | datetime | default now |
+
+A SQL check constraint requires exactly one of `assignmentGradeId` and `questionGradeId` to be non-null.
+
+### Engagement, ranking, and system
+
+#### Leaderboard
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| scope | LeaderboardScope | required |
+| scopeId | string | `COLLEGE`, department ID, or lab ID |
+| period | LeaderboardPeriod | required |
+| periodKey | string | e.g. `2026-W51`, `2026-12`, `ALL` |
+| studentId | UUID | FK Student |
+| rank | int | required |
+| points | int | required |
+| codingPoints | int | required |
+| assignmentPoints | int | required |
+| consistencyPoints | int | required |
+| easySolved | int | required |
+| mediumSolved | int | required |
+| hardSolved | int | required |
+| acceptanceRate | float | required |
+| computedAt | datetime | required |
+
+Unique: `(scope, scopeId, period, periodKey, studentId)`.
+Index: `(scope, scopeId, period, periodKey, rank)`.
+
+This is a rebuildable snapshot. PostgreSQL remains the source of truth.
+
+#### Announcement
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| title | string | required |
+| body | text | sanitized markdown |
+| audience | AnnouncementAudience | required |
+| role | Role? | optional when audience = ROLE |
+| departmentId | UUID? | FK Department |
+| labId | UUID? | FK Lab |
+| priority | string | `NORMAL`, `IMPORTANT`, `URGENT` |
+| publishedAt | datetime | required |
+| expiresAt | datetime? | optional |
+| createdById | UUID | FK User |
+
+Index: `(audience, publishedAt)`.
+
+#### Notification
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| userId | UUID | FK User |
+| type | NotificationType | required |
+| title | string | required |
+| body | text | required |
+| link | string? | internal relative URL |
+| announcementId | UUID? | FK Announcement |
+| dedupeKey | string? | unique, used for reminders |
+| readAt | datetime? | optional |
+| createdAt | datetime | default now |
+
+Index: `(userId, readAt, createdAt)`.
+
+#### AuditLog
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| actorId | UUID? | FK User |
+| actorRole | Role? | snapshot |
+| action | string | required |
+| entityType | string | required |
+| entityId | string? | optional |
+| metadata | json? | before/after values |
+| ipAddress | string? | optional |
+| userAgent | string? | optional |
+| requestId | string? | optional |
+| createdAt | datetime | default now |
+
+Append-only. Indexes: `(actorId, createdAt)`, `(entityType, entityId)`, `createdAt`.
+
+#### SystemSetting
+
+| Field | Type | Constraints |
+|---|---|---|
+| id | UUID | PK |
+| key | string | unique |
+| value | json | required |
+| description | string? | optional |
+| updatedById | UUID? | FK User |
+
+Examples: college profile, active academic session, college timezone, leaderboard weights, late-penalty defaults, Judge0 language mapping metadata.
+
+## 5. Critical Constraints and Indexes
+
+Implemented in the Phase 1 migration (`20261219084629_init_phase1`):
+
+- `TeacherLabAssignment_active_lab_key` and `TeacherLabAssignment_active_teacher_key` partial unique indexes enforce one active teacher per lab and one active lab per teacher while preserving assignment history.
+- `TeacherLabAssignment_timeline_check` rejects assignments whose end precedes their start.
+- `AcademicSession_single_active_key` allows at most one active academic session, and `AcademicSession_date_range_check` requires `endDate > startDate`.
+- `User_email_lower_key` uniquely indexes `lower(email)` for case-insensitive email uniqueness alongside the normalized lowercase email column.
+- `Semester_number_range_check` restricts semesters to 1–8, and `Lab_capacity_positive_check` requires lab capacity to be positive.
+
+Full approved design (later phases):
+
+- Partial unique indexes on active `TeacherLabAssignment` enforce the one-teacher-per-lab rule.
+- Active labs require an active teacher assignment, checked in the activation transaction.
+- `LabEnrollment` unique `(labId, studentId, academicSessionId)` prevents duplicate enrollment.
+- `AssignmentBatch` controls targeted batches; no rows means the whole lab.
+- `AssignmentQuestion` is unique per assignment/problem and per assignment/order.
+- `TestCase` order is unique per problem.
+- `StudentProgress` is unique per student/problem.
+- `AssignmentGrade` is unique per assignment/student.
+- `QuestionGrade` is unique per grade/assignment question.
+- Hidden tests are filtered server-side before any student-facing serialization.
+- All foreign keys use `Restrict` by default where historical academic data must survive. Cascades are limited to genuinely owned transient data such as submission results.
+- Soft deletion applies to users, labs, and content where audit/history must remain intact.
+
+## 6. Data Lifecycle
+
+- **Deactivating a student/teacher:** set `User.status = INACTIVE`; increment `sessionVersion`; retain enrollments, submissions, and grades.
+- **Changing a lab teacher:** close the existing assignment and create the new one in one transaction; audit both records.
+- **Archiving a lab:** set status `ARCHIVED`; prevent new assignments/enrollments; preserve history.
+- **Deleting a problem/question:** allowed only while unused and in draft; otherwise archive. Published assignment content is immutable except for audited super-admin override.
+- **Dropping an enrollment:** set status `DROPPED`; block new assignment submissions; retain historical submissions/grades.
+- **Grade adjustments:** never overwrite audit history. Each adjustment writes a `MarksAdjustment` row and an `AuditLog` row.
+
+## 7. Seed Strategy
+
+### Phase 1 seed (implemented)
+
+`prisma/seed.ts` is idempotent, environment-driven, prints no passwords, and refuses to run when `NODE_ENV=production` unless `ALLOW_PRODUCTION_SEED=true`. It creates or updates:
+
+- Super admin from `SEED_ADMIN_EMAIL`, `SEED_ADMIN_NAME`, and `SEED_ADMIN_PASSWORD`.
+- Demo teacher (`teacher@collegecodehub.local`) and demo student (`student@collegecodehub.local`) accounts with `SEED_DEMO_PASSWORD`.
+- CSE department, all 8 semesters, the active `2026-2027` academic session, a batch, and a course for Semester 3.
+- Active lab `LAB-PROG-1` with exactly one active `TeacherLabAssignment` for the demo teacher.
+- Minimal college system settings (`college.name`, `college.timezone`, `college.academicSession`).
+
+Existing account passwords are preserved when the seed is re-run.
+
+### Later phases
+
+Development seed data will expand to include real relational records:
+
+- 4 departments (CSE, AI/ML, BCA, and one additional department).
+- 6 physical labs, each with exactly one teacher.
+- 6 teacher accounts, 12 batches, 60 students.
+- Academic session, semesters, courses, lab schedules, lab batches, and enrollments.
+- Public and lab-scoped problems with templates and visible/hidden tests.
+- Draft, published, and archived assignments with batch targeting.
+- Real submissions, grades, announcements, and notifications.
+
+Seed data will be idempotent, environment-gated, and will not contain hard-coded dashboard statistics. Production deployment will not run the demo seed automatically.
