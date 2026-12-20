@@ -481,6 +481,249 @@ async function main(): Promise<void> {
   }
 
   // -------------------------------------------------------------------------
+  // Phase 3 demo question bank and assignment
+  // -------------------------------------------------------------------------
+  const publishedProblem = await prisma.problem.upsert({
+    where: { slug: "sum-of-digits" },
+    update: {
+      title: "Sum of Digits",
+      description:
+        "Given a non-negative integer n, compute the sum of its decimal digits.",
+      inputFormat: "A single line containing integer n.",
+      outputFormat: "Print the sum of the digits of n.",
+      constraints: "0 <= n <= 10^9",
+      difficulty: "EASY",
+      visibility: "LAB",
+      status: "PUBLISHED",
+      labId: lab.id,
+      createdById: teacherUser.id,
+      timeLimitMs: 1000,
+      memoryLimitKb: 65536,
+    },
+    create: {
+      slug: "sum-of-digits",
+      title: "Sum of Digits",
+      description:
+        "Given a non-negative integer n, compute the sum of its decimal digits.",
+      inputFormat: "A single line containing integer n.",
+      outputFormat: "Print the sum of the digits of n.",
+      constraints: "0 <= n <= 10^9",
+      difficulty: "EASY",
+      visibility: "LAB",
+      status: "PUBLISHED",
+      labId: lab.id,
+      createdById: teacherUser.id,
+      timeLimitMs: 1000,
+      memoryLimitKb: 65536,
+    },
+  });
+
+  await prisma.problemTemplate.upsert({
+    where: {
+      problemId_language: {
+        problemId: publishedProblem.id,
+        language: "PYTHON",
+      },
+    },
+    update: {
+      starterCode:
+        "def sum_of_digits(n: int) -> int:\n    # Write your solution here\n    pass\n",
+    },
+    create: {
+      problemId: publishedProblem.id,
+      language: "PYTHON",
+      starterCode:
+        "def sum_of_digits(n: int) -> int:\n    # Write your solution here\n    pass\n",
+    },
+  });
+  await prisma.problemTemplate.upsert({
+    where: {
+      problemId_language: {
+        problemId: publishedProblem.id,
+        language: "CPP",
+      },
+    },
+    update: {
+      starterCode:
+        "#include <iostream>\nusing namespace std;\n\nint main() {\n    // Write your solution here\n    return 0;\n}\n",
+    },
+    create: {
+      problemId: publishedProblem.id,
+      language: "CPP",
+      starterCode:
+        "#include <iostream>\nusing namespace std;\n\nint main() {\n    // Write your solution here\n    return 0;\n}\n",
+    },
+  });
+
+  const publishedProblemCases = [
+    {
+      order: 1,
+      input: "12345\n",
+      expectedOutput: "15\n",
+      explanation: "1 + 2 + 3 + 4 + 5 = 15",
+      isHidden: false,
+    },
+    {
+      order: 2,
+      input: "9080\n",
+      expectedOutput: "17\n",
+      explanation: "9 + 0 + 8 + 0 = 17",
+      isHidden: true,
+    },
+  ];
+  for (const testCase of publishedProblemCases) {
+    await prisma.testCase.upsert({
+      where: {
+        problemId_order: {
+          problemId: publishedProblem.id,
+          order: testCase.order,
+        },
+      },
+      update: testCase,
+      create: { problemId: publishedProblem.id, ...testCase },
+    });
+  }
+
+  const draftProblem = await prisma.problem.upsert({
+    where: { slug: "reverse-a-string" },
+    update: {
+      title: "Reverse a String",
+      description:
+        "Given a string s, print the string in reverse order without using a built-in reverse helper.",
+      inputFormat: "A single line containing string s.",
+      outputFormat: "Print the reversed string.",
+      constraints: "1 <= |s| <= 1000",
+      difficulty: "MEDIUM",
+      visibility: "LAB",
+      status: "DRAFT",
+      labId: lab.id,
+      createdById: teacherUser.id,
+      timeLimitMs: 2000,
+      memoryLimitKb: 131072,
+    },
+    create: {
+      slug: "reverse-a-string",
+      title: "Reverse a String",
+      description:
+        "Given a string s, print the string in reverse order without using a built-in reverse helper.",
+      inputFormat: "A single line containing string s.",
+      outputFormat: "Print the reversed string.",
+      constraints: "1 <= |s| <= 1000",
+      difficulty: "MEDIUM",
+      visibility: "LAB",
+      status: "DRAFT",
+      labId: lab.id,
+      createdById: teacherUser.id,
+      timeLimitMs: 2000,
+      memoryLimitKb: 131072,
+    },
+  });
+
+  await prisma.problemTemplate.upsert({
+    where: {
+      problemId_language: {
+        problemId: draftProblem.id,
+        language: "PYTHON",
+      },
+    },
+    update: {
+      starterCode:
+        "def reverse_string(s: str) -> str:\n    # Write your solution here\n    pass\n",
+    },
+    create: {
+      problemId: draftProblem.id,
+      language: "PYTHON",
+      starterCode:
+        "def reverse_string(s: str) -> str:\n    # Write your solution here\n    pass\n",
+    },
+  });
+
+  const draftProblemCases = [
+    {
+      order: 1,
+      input: "college\n",
+      expectedOutput: "egelloc\n",
+      explanation: "The characters appear in reverse order.",
+      isHidden: false,
+    },
+    {
+      order: 2,
+      input: "ab12\n",
+      expectedOutput: "21ba\n",
+      explanation: null,
+      isHidden: true,
+    },
+  ];
+  for (const testCase of draftProblemCases) {
+    await prisma.testCase.upsert({
+      where: {
+        problemId_order: {
+          problemId: draftProblem.id,
+          order: testCase.order,
+        },
+      },
+      update: testCase,
+      create: { problemId: draftProblem.id, ...testCase },
+    });
+  }
+
+  const seedAssignmentTitle = "Loops and Number Basics";
+  const existingSeedAssignment = await prisma.assignment.findFirst({
+    where: { labId: lab.id, title: seedAssignmentTitle },
+    select: { id: true },
+  });
+  const seedAssignmentData = {
+    labId: lab.id,
+    createdById: teacherUser.id,
+    courseId: course.id,
+    title: seedAssignmentTitle,
+    description:
+      "Practice digit manipulation and basic control flow with one coding problem.",
+    instructions:
+      "Submit a solution in any supported language. Sample tests are visible; hidden tests are evaluated automatically in later phases.",
+    startAt: new Date("2026-12-01T00:00:00.000Z"),
+    dueAt: new Date("2027-01-15T18:30:00.000Z"),
+    status: "PUBLISHED" as const,
+    allowLateSubmission: true,
+    latePenaltyPercent: 10,
+    publishedAt: new Date("2026-12-01T00:00:00.000Z"),
+    archivedAt: null,
+  };
+  const seedAssignment = existingSeedAssignment
+    ? await prisma.assignment.update({
+        where: { id: existingSeedAssignment.id },
+        data: seedAssignmentData,
+      })
+    : await prisma.assignment.create({ data: seedAssignmentData });
+
+  await prisma.assignmentBatch.upsert({
+    where: {
+      assignmentId_batchId: {
+        assignmentId: seedAssignment.id,
+        batchId: batch.id,
+      },
+    },
+    update: {},
+    create: { assignmentId: seedAssignment.id, batchId: batch.id },
+  });
+
+  await prisma.assignmentQuestion.upsert({
+    where: {
+      assignmentId_problemId: {
+        assignmentId: seedAssignment.id,
+        problemId: publishedProblem.id,
+      },
+    },
+    update: { order: 1, points: 20 },
+    create: {
+      assignmentId: seedAssignment.id,
+      problemId: publishedProblem.id,
+      order: 1,
+      points: 20,
+    },
+  });
+
+  // -------------------------------------------------------------------------
   // Minimal system settings
   // -------------------------------------------------------------------------
   const settings: Array<{ key: string; value: string; description: string }> = [
@@ -522,7 +765,7 @@ async function main(): Promise<void> {
   console.log(`  Super admin     : ${admin.email} (password from SEED_ADMIN_PASSWORD)`);
   console.log(`  Demo teacher    : ${DEMO_TEACHER_EMAIL} (password from SEED_DEMO_PASSWORD)`);
   console.log(`  Demo student    : ${DEMO_STUDENT_EMAIL} (password from SEED_DEMO_PASSWORD)`);
-  console.log("  Demo data       : 2 departments, 2 sessions, 2 labs (1 active, 1 draft), lab batch/enrollment/schedule, 1 announcement");
+  console.log("  Demo data       : 2 departments, 2 sessions, 2 labs (1 active, 1 draft), lab batch/enrollment/schedule, 1 announcement, 2 problems, 1 published assignment");
   console.log("  Existing account passwords are preserved when the seed is re-run.");
 }
 

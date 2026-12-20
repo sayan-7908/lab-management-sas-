@@ -1,6 +1,6 @@
 # College Code Hub — Database Design
 
-> Status: **Phase 2 subset implemented** in `prisma/schema.prisma` through migrations `prisma/migrations/20261219084629_init_phase1` and `prisma/migrations/20261219102838_phase2_lab_management`. The live schema covers the Phase 1 models (`User`, `Student`, `Teacher`, `Department`, `AcademicSession`, `Semester`, `Batch`, `Course`, `Lab`, `TeacherLabAssignment`, `AuditLog`, `SystemSetting`) plus the Phase 2 models `LabBatch`, `LabEnrollment`, `LabSchedule`, and `Announcement` and their enums. The remaining models and enums in this document are the approved design for Phases 3–6 and will be added through committed migrations when those phases begin.
+> Status: **Phase 3 subset implemented** in `prisma/schema.prisma` through migrations `prisma/migrations/20261219084629_init_phase1`, `prisma/migrations/20261219102838_phase2_lab_management`, and `prisma/migrations/20261219110432_phase3_assignments_and_problems`. The live schema covers the Phase 1 models (`User`, `Student`, `Teacher`, `Department`, `AcademicSession`, `Semester`, `Batch`, `Course`, `Lab`, `TeacherLabAssignment`, `AuditLog`, `SystemSetting`), the Phase 2 models (`LabBatch`, `LabEnrollment`, `LabSchedule`, `Announcement`), and the Phase 3 models (`Assignment`, `AssignmentBatch`, `AssignmentQuestion`, `Problem`, `ProblemTemplate`, `TestCase`) with their enums (`Difficulty`, `Language`, `ProblemStatus`, `ProblemVisibility`, `AssignmentStatus`). The remaining models and enums in this document are the approved design for Phases 4–6 and will be added through committed migrations when those phases begin.
 
 ## 1. Conventions
 
@@ -682,15 +682,22 @@ Implemented in the Phase 2 migration (`20261219102838_phase2_lab_management`):
 - `Announcement_audience_target_check` enforces audience-specific targeting (role, department, or lab), `Announcement_priority_check` restricts priorities, and `Announcement_expiry_check` requires expiry after publish time.
 - Service-level rules enforce a responsible teacher before lab activation and reject overlapping active schedules per lab, session, and day.
 
-Full approved design (later phases):
+Implemented in the Phase 3 migration (`20261219110432_phase3_assignments_and_problems`):
 
+- `Assignment_timeline_check` requires `dueAt > startAt`, and `Assignment_late_penalty_check` restricts `latePenaltyPercent` to 0–100.
+- `AssignmentQuestion_points_check` requires positive points, and `AssignmentQuestion_order_check` requires order ≥ 1.
+- `Problem_limits_check` requires positive time and memory limits, and `Problem_visibility_lab_check` requires `PUBLIC` problems to have no lab while `LAB`/`ASSIGNMENT` problems must reference a lab.
+- `TestCase_order_check` requires order ≥ 1.
+- Unique indexes prevent duplicate batch targets per assignment, duplicate problems per assignment, duplicate question order within an assignment, duplicate templates per problem/language, and duplicate test-case order within a problem.
 - `AssignmentBatch` controls targeted batches; no rows means the whole lab.
-- `AssignmentQuestion` is unique per assignment/problem and per assignment/order.
-- `TestCase` order is unique per problem.
+- Service-level rules enforce publish readiness (at least one question, a future deadline, starter template, visible and hidden tests, and valid limits), teacher immutability for locked content, audited super-admin override reasons, and lab ownership for every teacher-managed resource.
+- Hidden tests are filtered server-side at query time before any student-facing serialization (implemented for student assignment APIs in Phase 3 and required for submission results in Phase 4).
+
+Remaining approved design (later phases):
+
 - `StudentProgress` is unique per student/problem.
 - `AssignmentGrade` is unique per assignment/student.
 - `QuestionGrade` is unique per grade/assignment question.
-- Hidden tests are filtered server-side before any student-facing serialization.
 - All foreign keys use `Restrict` by default where historical academic data must survive. Cascades are limited to genuinely owned transient data such as submission results.
 - Soft deletion applies to users, labs, and content where audit/history must remain intact.
 
@@ -705,7 +712,7 @@ Full approved design (later phases):
 
 ## 7. Seed Strategy
 
-### Implemented seed (Phases 1–2)
+### Implemented seed (Phases 1–3)
 
 `prisma/seed.ts` is idempotent, environment-driven, prints no passwords, and refuses to run when `NODE_ENV=production` unless `ALLOW_PRODUCTION_SEED=true`. It creates or updates:
 
@@ -714,6 +721,7 @@ Full approved design (later phases):
 - CSE and ECE departments, all 8 semesters, the active `2026-2027` and inactive `2025-2026` academic sessions, two batches, and two courses for Semester 3.
 - Active lab `LAB-PROG-1` with exactly one active `TeacherLabAssignment` for the demo teacher, plus draft lab `LAB-NET-1`.
 - A lab batch, an active student lab enrollment from that batch, a weekly lab schedule, and a global announcement.
+- Phase 3 coding content: published problem `Sum of Digits` (Python starter template plus visible and hidden tests), draft problem `Reverse a String`, and published whole-lab assignment `Loops and Number Basics` due 2027-01-15.
 - Minimal college system settings (`college.name`, `college.timezone`, `college.academicSession`).
 
 Existing account passwords are preserved when the seed is re-run.
@@ -726,8 +734,7 @@ Development seed data will expand to include real relational records:
 - 6 physical labs, each with exactly one teacher.
 - 6 teacher accounts, 12 batches, 60 students.
 - Additional academic sessions, semesters, courses, schedules, batches, and enrollments.
-- Public and lab-scoped problems with templates and visible/hidden tests.
-- Draft, published, and archived assignments with batch targeting.
+- Additional public and lab-scoped problems with more templates/tests and draft/archived assignments with batch targeting.
 - Real submissions, grades, notifications, and additional targeted announcements.
 
 Seed data will be idempotent, environment-gated, and will not contain hard-coded dashboard statistics. Production deployment will not run the demo seed automatically.

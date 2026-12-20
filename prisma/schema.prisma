@@ -1,6 +1,6 @@
 // College Code Hub - Prisma schema
-// Phase 1: identity, academic structure, labs, teacher-lab assignments,
-// audit logs, and system settings.
+// Phases 1-3: identity, academic structure, labs, teacher-lab assignments,
+// lab operations, assignments, coding problems, audit logs, and system settings.
 
 generator client {
   provider = "prisma-client-js"
@@ -47,6 +47,38 @@ enum AnnouncementAudience {
   LAB
 }
 
+enum Difficulty {
+  EASY
+  MEDIUM
+  HARD
+}
+
+enum Language {
+  PYTHON
+  C
+  CPP
+  JAVA
+  JAVASCRIPT
+}
+
+enum ProblemStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum ProblemVisibility {
+  PUBLIC
+  LAB
+  ASSIGNMENT
+}
+
+enum AssignmentStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
 model User {
   id                  String     @id @default(uuid()) @db.Uuid
   name                String
@@ -69,6 +101,8 @@ model User {
   teacher              Teacher?
   labAssignmentsMade   TeacherLabAssignment[] @relation("LabAssignmentsMade")
   labBatchesAssigned   LabBatch[]             @relation("LabBatchesAssigned")
+  assignmentsCreated   Assignment[]           @relation("AssignmentsCreated")
+  problemsCreated      Problem[]              @relation("ProblemsCreated")
   announcementsCreated Announcement[]         @relation("AnnouncementsCreated")
   auditLogs            AuditLog[]
   settingsUpdated      SystemSetting[]        @relation("SettingsUpdatedBy")
@@ -177,6 +211,7 @@ model Batch {
   labBatches     LabBatch[]
   labEnrollments LabEnrollment[]
   labSchedules   LabSchedule[]
+  assignmentBatches AssignmentBatch[]
 
   @@index([departmentId, admissionYear])
 }
@@ -196,6 +231,7 @@ model Course {
   semester   Semester?  @relation(fields: [semesterId], references: [id], onDelete: SetNull)
 
   labSchedules LabSchedule[]
+  assignments  Assignment[]
 
   @@index([departmentId])
 }
@@ -215,6 +251,8 @@ model Lab {
   batches            LabBatch[]
   enrollments        LabEnrollment[]
   schedules          LabSchedule[]
+  assignments        Assignment[]
+  problems           Problem[]
   announcements      Announcement[]
 
   @@index([status])
@@ -349,6 +387,125 @@ model SystemSetting {
   updatedAt   DateTime @updatedAt
 
   updatedBy User? @relation("SettingsUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+}
+
+/// Lab-owned assignment. Lifecycle: DRAFT -> PUBLISHED -> ARCHIVED.
+/// Published assignment questions and their problem content/test cases are
+/// immutable for teachers; super-admin overrides require an audited reason.
+model Assignment {
+  id                  String           @id @default(uuid()) @db.Uuid
+  labId               String           @db.Uuid
+  createdById         String           @db.Uuid
+  courseId            String?          @db.Uuid
+  title               String
+  description         String
+  instructions        String?
+  startAt             DateTime
+  dueAt               DateTime
+  status              AssignmentStatus @default(DRAFT)
+  allowLateSubmission Boolean          @default(false)
+  latePenaltyPercent  Int              @default(0)
+  publishedAt         DateTime?
+  archivedAt          DateTime?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  lab       Lab                  @relation(fields: [labId], references: [id], onDelete: Restrict)
+  createdBy User                 @relation("AssignmentsCreated", fields: [createdById], references: [id], onDelete: Restrict)
+  course    Course?              @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  batches   AssignmentBatch[]
+  questions AssignmentQuestion[]
+
+  @@index([labId, status, dueAt])
+  @@index([createdById])
+}
+
+/// Targeted batches for an assignment. No rows means the whole lab.
+model AssignmentBatch {
+  id           String @id @default(uuid()) @db.Uuid
+  assignmentId String @db.Uuid
+  batchId      String @db.Uuid
+
+  assignment Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  batch      Batch      @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@unique([assignmentId, batchId])
+  @@index([batchId])
+}
+
+/// Ordered problem attached to an assignment with its mark value.
+model AssignmentQuestion {
+  id           String @id @default(uuid()) @db.Uuid
+  assignmentId String @db.Uuid
+  problemId    String @db.Uuid
+  order        Int
+  points       Int
+
+  assignment Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  problem    Problem    @relation(fields: [problemId], references: [id], onDelete: Restrict)
+
+  @@unique([assignmentId, problemId])
+  @@unique([assignmentId, order])
+  @@index([problemId])
+}
+
+/// Reusable coding question in the lab question bank (or global if PUBLIC).
+model Problem {
+  id            String            @id @default(uuid()) @db.Uuid
+  slug          String            @unique
+  title         String
+  description   String
+  inputFormat   String?
+  outputFormat  String?
+  constraints   String?
+  difficulty    Difficulty
+  visibility    ProblemVisibility
+  status        ProblemStatus     @default(DRAFT)
+  labId         String?           @db.Uuid
+  createdById   String            @db.Uuid
+  timeLimitMs   Int               @default(2000)
+  memoryLimitKb Int               @default(262144)
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  lab                 Lab?                 @relation(fields: [labId], references: [id], onDelete: Restrict)
+  createdBy           User                 @relation("ProblemsCreated", fields: [createdById], references: [id], onDelete: Restrict)
+  templates           ProblemTemplate[]
+  testCases           TestCase[]
+  assignmentQuestions AssignmentQuestion[]
+
+  @@index([labId, status])
+  @@index([difficulty])
+  @@index([visibility])
+}
+
+/// Starter code template for one supported language.
+model ProblemTemplate {
+  id          String   @id @default(uuid()) @db.Uuid
+  problemId   String   @db.Uuid
+  language    Language
+  starterCode String
+
+  problem Problem @relation(fields: [problemId], references: [id], onDelete: Cascade)
+
+  @@unique([problemId, language])
+}
+
+/// Visible (example) and hidden test case. Hidden test content is never
+/// returned to student-facing APIs.
+model TestCase {
+  id             String  @id @default(uuid()) @db.Uuid
+  problemId      String  @db.Uuid
+  input          String
+  expectedOutput String
+  explanation    String?
+  isHidden       Boolean @default(true)
+  order          Int
+
+  problem Problem @relation(fields: [problemId], references: [id], onDelete: Cascade)
+
+  @@unique([problemId, order])
+  @@index([problemId, isHidden, order])
 }
 
 /// Admin-authored announcement. Audience determines which optional target is

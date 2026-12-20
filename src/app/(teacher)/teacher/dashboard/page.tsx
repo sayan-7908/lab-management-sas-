@@ -2,15 +2,23 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import {
   BookOpen,
+  CalendarClock,
   ClipboardList,
   FlaskConical,
   GraduationCap,
+  LibraryBig,
+  SquareTerminal,
   UserRound,
+  Users,
 } from "lucide-react";
+import { TableHead, TableShell } from "@/components/admin/list-controls";
+import { NoActiveLabNotice } from "@/components/teaching/teacher-no-lab";
 import { DetailList } from "@/components/shared/detail-list";
 import { EmptyState } from "@/components/shared/empty-state";
 import { PageHeader } from "@/components/shared/page-header";
+import { StatCard } from "@/components/shared/stat-card";
 import { StatusBadge } from "@/components/shared/status-badge";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,13 +28,9 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import {
-  formatDate,
-  formatDateTime,
-  getFirstName,
-} from "@/lib/format";
+import { formatDateTime, formatDifficulty, getFirstName } from "@/lib/format";
 import { requireRole } from "@/server/auth/session";
-import { getTeacherDashboardData } from "@/server/services/dashboard";
+import { getTeacherWorkspaceOverview } from "@/server/services/teaching/workspace";
 
 export const metadata: Metadata = {
   title: "Teacher dashboard",
@@ -34,34 +38,86 @@ export const metadata: Metadata = {
 
 export default async function TeacherDashboardPage() {
   const user = await requireRole("TEACHER");
-  const data = await getTeacherDashboardData(user.id);
+  const data = await getTeacherWorkspaceOverview(user.id);
 
   return (
     <>
       <PageHeader
         title={`Welcome back, ${getFirstName(user.name)}`}
-        description="Your faculty profile and lab responsibility from the college database."
+        description="Live overview of your lab, assignments, question bank, and upcoming deadlines."
+        actions={
+          data.assignment && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline" className="font-mono">
+                {data.assignment.lab.code}
+              </Badge>
+              <StatusBadge status={data.assignment.lab.status} />
+            </div>
+          )
+        }
       />
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
-          <CardHeader className="flex flex-row items-start justify-between gap-4">
-            <div className="space-y-1.5">
-              <CardTitle className="flex items-center gap-2">
-                <FlaskConical className="size-4 text-primary" />
-                Your assigned lab
-              </CardTitle>
-              <CardDescription>
-                Each teacher is responsible for at most one active lab.
-              </CardDescription>
-            </div>
-            {data.assignment && (
-              <StatusBadge status={data.assignment.lab.status} />
-            )}
-          </CardHeader>
-          <CardContent>
-            {data.assignment ? (
-              <div className="space-y-5">
+      {!data.assignment || !data.labId ? (
+        <div className="space-y-6">
+          <NoActiveLabNotice />
+          <FacultyProfileCard profile={data.profile} />
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {data.assignment.lab.status !== "ACTIVE" && (
+            <Alert variant="warning">
+              <AlertDescription>
+                {data.assignment.lab.name} is currently{" "}
+                {data.assignment.lab.status.toLowerCase()}. Assignment and
+                question-bank changes require an active lab.
+              </AlertDescription>
+            </Alert>
+          )}
+
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <StatCard
+              label="Active students"
+              value={data.counts.activeStudents}
+              hint={`${data.counts.totalEnrollments} total enrollment records in this lab`}
+              icon={Users}
+            />
+            <StatCard
+              label="Published assignments"
+              value={data.counts.publishedAssignments}
+              hint={`${data.counts.draftAssignments} draft · ${data.counts.archivedAssignments} archived`}
+              icon={ClipboardList}
+            />
+            <StatCard
+              label="Open assignments"
+              value={data.counts.activeAssignments}
+              hint="Published assignments with a future deadline"
+              icon={CalendarClock}
+            />
+            <StatCard
+              label="Question bank"
+              value={data.counts.problemBank}
+              hint={`${data.counts.publishedProblems} published · ${data.counts.draftProblems} draft`}
+              icon={LibraryBig}
+            />
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-3">
+            <Card className="lg:col-span-2">
+              <CardHeader className="flex flex-row items-start justify-between gap-4">
+                <div className="space-y-1.5">
+                  <CardTitle className="flex items-center gap-2">
+                    <FlaskConical className="size-4 text-primary" />
+                    Your assigned lab
+                  </CardTitle>
+                  <CardDescription>
+                    Each teacher is responsible for at most one active lab.
+                  </CardDescription>
+                </div>
+                <Button asChild size="sm" variant="outline">
+                  <Link href="/teacher/lab">Open My Lab</Link>
+                </Button>
+              </CardHeader>
+              <CardContent className="space-y-5">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-lg font-semibold tracking-tight text-foreground">
@@ -86,112 +142,300 @@ export default async function TeacherDashboardPage() {
                       value: `${data.assignment.lab.capacity} students`,
                     },
                     {
+                      label: "Lab batches",
+                      value: `${data.counts.labBatches} linked batch${
+                        data.counts.labBatches === 1 ? "" : "es"
+                      }`,
+                    },
+                    {
+                      label: "Weekly schedule",
+                      value: `${data.counts.scheduleSlots} active slot${
+                        data.counts.scheduleSlots === 1 ? "" : "s"
+                      }`,
+                    },
+                    {
                       label: "Responsible teacher since",
-                      value: formatDate(data.assignment.assignedAt),
-                    },
-                    {
-                      label: "Assigned by",
-                      value: data.assignment.assignedByName,
+                      value: formatDateTime(data.assignment.assignedAt),
                     },
                   ]}
                 />
+              </CardContent>
+            </Card>
 
-                <p className="rounded-lg border border-dashed bg-muted/30 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
-                  Lab rosters, assignments, and submissions for this lab arrive in
-                  Phase 3. Assigned on {formatDateTime(data.assignment.assignedAt)}.
-                </p>
-              </div>
-            ) : (
-              <EmptyState
-                icon={FlaskConical}
-                title="No lab assigned yet"
-                description="When the Super Admin assigns you as the responsible teacher of a lab, it will appear here with its room, capacity, and status."
-                />
-            )}
-          </CardContent>
-        </Card>
+            <FacultyProfileCard profile={data.profile} />
+          </div>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <GraduationCap className="size-4 text-primary" />
-              Faculty profile
-            </CardTitle>
-            <CardDescription>Your academic staff record.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {data.profile ? (
-              <>
-                <DetailList
-                  items={[
-                    { label: "Teacher ID", value: data.profile.teacherId },
-                    {
-                      label: "Designation",
-                      value: data.profile.designation || "Not provided",
-                    },
-                    {
-                      label: "Department",
-                      value: `${data.profile.department.name} (${data.profile.department.code})`,
-                    },
-                  ]}
-                />
-                <Button asChild variant="outline" size="sm" className="mt-5">
-                  <Link href="/teacher/profile">
-                    <UserRound className="size-4" />
-                    View profile
-                  </Link>
+          <div className="grid gap-6 xl:grid-cols-2">
+            <Card>
+              <CardHeader className="flex flex-row items-start justify-between gap-4">
+                <div className="space-y-1.5">
+                  <CardTitle className="flex items-center gap-2">
+                    <CalendarClock className="size-4 text-primary" />
+                    Upcoming deadlines
+                  </CardTitle>
+                  <CardDescription>
+                    Published assignments for your lab with a future deadline.
+                  </CardDescription>
+                </div>
+                <Button asChild size="sm" variant="outline">
+                  <Link href="/teacher/assignments">All assignments</Link>
                 </Button>
-              </>
-            ) : (
-              <EmptyState
-                icon={GraduationCap}
-                title="Faculty profile not set up"
-                description="Your account is active, but no teacher record is linked to it yet. Contact your college administrator."
-              />
-            )}
-          </CardContent>
-        </Card>
-      </div>
+              </CardHeader>
+              <CardContent>
+                {data.upcomingDeadlines.length === 0 ? (
+                  <EmptyState
+                    icon={CalendarClock}
+                    title="No upcoming deadlines"
+                    description="Publish a draft assignment with a future deadline and it will appear here."
+                    className="py-6"
+                  />
+                ) : (
+                  <TableShell>
+                    <TableHead
+                      columns={["Assignment", "Deadline", "Questions", "Batches"]}
+                    />
+                    <tbody className="divide-y">
+                      {data.upcomingDeadlines.map((assignment) => (
+                        <tr key={assignment.id} className="align-top">
+                          <td className="px-4 py-3">
+                            <Link
+                              href={`/teacher/assignments/${assignment.id}`}
+                              className="text-sm font-medium text-foreground hover:underline"
+                            >
+                              {assignment.title}
+                            </Link>
+                            <p className="mt-0.5 text-xs text-muted-foreground">
+                              {formatDateTime(assignment.startAt)}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3 text-xs font-medium text-foreground">
+                            {formatDateTime(assignment.dueAt)}
+                          </td>
+                          <td className="px-4 py-3 text-xs text-muted-foreground">
+                            {assignment.questionCount} question
+                            {assignment.questionCount === 1 ? "" : "s"} ·{" "}
+                            {assignment.totalPoints} pts
+                          </td>
+                          <td className="px-4 py-3 text-xs text-muted-foreground">
+                            {assignment.batchCount === 0
+                              ? "Whole lab"
+                              : `${assignment.batchCount} batch${
+                                  assignment.batchCount === 1 ? "" : "es"
+                                }`}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </TableShell>
+                )}
+              </CardContent>
+            </Card>
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <ClipboardList className="size-4 text-primary" />
-              Assignments
-            </CardTitle>
-            <CardDescription>
-              Coding assignments for your lab will appear here.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <EmptyState
-              icon={ClipboardList}
-              title="No assignments yet"
-              description="Assignment authoring, question banks, and deadlines are part of Phase 3. Once published for your lab, they will be listed here."
-            />
-          </CardContent>
-        </Card>
+            <Card>
+              <CardHeader className="flex flex-row items-start justify-between gap-4">
+                <div className="space-y-1.5">
+                  <CardTitle className="flex items-center gap-2">
+                    <ClipboardList className="size-4 text-primary" />
+                    Recent assignments
+                  </CardTitle>
+                  <CardDescription>
+                    The most recently updated assignments in your lab.
+                  </CardDescription>
+                </div>
+              </CardHeader>
+              <CardContent>
+                {data.recentAssignments.length === 0 ? (
+                  <EmptyState
+                    icon={ClipboardList}
+                    title="No assignments yet"
+                    description="Create a draft assignment, attach problems from your question bank, and publish it when ready."
+                    action={
+                      <Button asChild size="sm">
+                        <Link href="/teacher/assignments/new">Create assignment</Link>
+                      </Button>
+                    }
+                    className="py-6"
+                  />
+                ) : (
+                  <div className="divide-y rounded-lg border">
+                    {data.recentAssignments.map((assignment) => (
+                      <div
+                        key={assignment.id}
+                        className="flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0">
+                          <Link
+                            href={`/teacher/assignments/${assignment.id}`}
+                            className="text-sm font-medium text-foreground hover:underline"
+                          >
+                            {assignment.title}
+                          </Link>
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            {assignment.questionCount} question
+                            {assignment.questionCount === 1 ? "" : "s"} ·{" "}
+                            {assignment.totalPoints} pts · due{" "}
+                            {formatDateTime(assignment.dueAt)}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">
+                            Updated {formatDateTime(assignment.updatedAt)}
+                          </p>
+                        </div>
+                        <StatusBadge status={assignment.status} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <BookOpen className="size-4 text-primary" />
-              Student progress
-            </CardTitle>
-            <CardDescription>
-              Submission and progress tracking for your lab.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <EmptyState
-              icon={BookOpen}
-              title="Nothing to review yet"
-              description="Student rosters, submissions, and evaluation tools arrive in Phase 3. Only students enrolled in your lab will be visible."
-            />
-          </CardContent>
-        </Card>
-      </div>
+          <div className="grid gap-6 xl:grid-cols-2">
+            <Card>
+              <CardHeader className="flex flex-row items-start justify-between gap-4">
+                <div className="space-y-1.5">
+                  <CardTitle className="flex items-center gap-2">
+                    <LibraryBig className="size-4 text-primary" />
+                    Recent question bank activity
+                  </CardTitle>
+                  <CardDescription>
+                    Recently updated coding problems in your lab.
+                  </CardDescription>
+                </div>
+                <Button asChild size="sm" variant="outline">
+                  <Link href="/teacher/problems">Question bank</Link>
+                </Button>
+              </CardHeader>
+              <CardContent>
+                {data.recentProblems.length === 0 ? (
+                  <EmptyState
+                    icon={LibraryBig}
+                    title="No problems yet"
+                    description="Create your first coding problem with starter code and sample tests."
+                    action={
+                      <Button asChild size="sm">
+                        <Link href="/teacher/problems/new">New problem</Link>
+                      </Button>
+                    }
+                    className="py-6"
+                  />
+                ) : (
+                  <div className="divide-y rounded-lg border">
+                    {data.recentProblems.map((problem) => (
+                      <div
+                        key={problem.id}
+                        className="flex items-center justify-between gap-3 p-4"
+                      >
+                        <div className="min-w-0">
+                          <Link
+                            href={`/teacher/problems/${problem.id}`}
+                            className="text-sm font-medium text-foreground hover:underline"
+                          >
+                            {problem.title}
+                          </Link>
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            {formatDifficulty(problem.difficulty)} · Updated{" "}
+                            {formatDateTime(problem.updatedAt)}
+                          </p>
+                        </div>
+                        <StatusBadge status={problem.status} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <SquareTerminal className="size-4 text-primary" />
+                  Submissions and evaluation
+                </CardTitle>
+                <CardDescription>
+                  Student submissions and grading will connect to this workspace
+                  in later phases.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <Alert variant="info">
+                  <BookOpen />
+                  <AlertDescription>{data.submissions.note}</AlertDescription>
+                </Alert>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <UnavailableMetric label="Pending evaluation" />
+                  <UnavailableMetric label="Completion rate" />
+                  <UnavailableMetric label="Average performance" />
+                </div>
+                <Button asChild size="sm" variant="outline">
+                  <Link href="/teacher/submissions">View submission readiness</Link>
+                </Button>
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+      )}
     </>
+  );
+}
+
+function FacultyProfileCard({
+  profile,
+}: {
+  profile: Awaited<
+    ReturnType<typeof getTeacherWorkspaceOverview>
+  >["profile"];
+}) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <GraduationCap className="size-4 text-primary" />
+          Faculty profile
+        </CardTitle>
+        <CardDescription>Your academic staff record.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {profile ? (
+          <>
+            <DetailList
+              items={[
+                { label: "Teacher ID", value: profile.teacherId },
+                {
+                  label: "Designation",
+                  value: profile.designation || "Not provided",
+                },
+                {
+                  label: "Department",
+                  value: `${profile.department.name} (${profile.department.code})`,
+                },
+              ]}
+            />
+            <Button asChild variant="outline" size="sm" className="mt-5">
+              <Link href="/teacher/profile">
+                <UserRound className="size-4" />
+                View profile
+              </Link>
+            </Button>
+          </>
+        ) : (
+          <EmptyState
+            icon={GraduationCap}
+            title="Faculty profile not set up"
+            description="Your account is active, but no teacher record is linked to it yet. Contact your college administrator."
+          />
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function UnavailableMetric({ label }: { label: string }) {
+  return (
+    <div className="rounded-lg border border-dashed bg-muted/20 px-3 py-2.5">
+      <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+        {label}
+      </p>
+      <p className="mt-1 text-sm font-medium text-muted-foreground">Not available yet</p>
+    </div>
   );
 }

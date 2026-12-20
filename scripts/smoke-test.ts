@@ -283,6 +283,51 @@ async function cleanupSmokeDepartment(
   }
 }
 
+async function cleanupSmokeTeaching(
+  assignmentIds: string[],
+  problemIds: string[],
+): Promise<void> {
+  if (assignmentIds.length === 0 && problemIds.length === 0) return;
+  try {
+    const [questions, testCases] = await Promise.all([
+      prisma.assignmentQuestion.findMany({
+        where: { assignmentId: { in: assignmentIds } },
+        select: { id: true },
+      }),
+      prisma.testCase.findMany({
+        where: { problemId: { in: problemIds } },
+        select: { id: true },
+      }),
+    ]);
+    const entityIds = [
+      ...assignmentIds,
+      ...problemIds,
+      ...questions.map((question) => question.id),
+      ...testCases.map((testCase) => testCase.id),
+    ];
+    if (entityIds.length > 0) {
+      await prisma.auditLog.deleteMany({
+        where: { entityId: { in: entityIds } },
+      });
+    }
+    if (assignmentIds.length > 0) {
+      await prisma.assignment.deleteMany({
+        where: { id: { in: assignmentIds } },
+      });
+    }
+    if (problemIds.length > 0) {
+      await prisma.problem.deleteMany({
+        where: { id: { in: problemIds } },
+      });
+    }
+  } catch (error) {
+    console.warn(
+      "Smoke teaching cleanup warning:",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
 async function clearSmokeRateLimits(
   emails: string[],
   ip: string,
@@ -308,11 +353,24 @@ async function clearSmokeRateLimits(
 
 async function main(): Promise<void> {
   const smokeIp = randomSmokeIp();
-  const throwawayEmail = `smoke+${randomUUID().slice(0, 8)}@collegecodehub.local`;
+  const smokeSuffix = randomUUID().slice(0, 8);
+  const throwawayEmail = `smoke+${smokeSuffix}@collegecodehub.local`;
   const originalPasswordHash = await hashPassword(ORIGINAL_PASSWORD);
   let throwawayUserId: string | undefined;
   let adminId: string | undefined;
   let smokeDepartmentId: string | undefined;
+  let seedAssignmentId: string | undefined;
+  let seedProblemId: string | undefined;
+  let seedLabId: string | undefined;
+  let smokeProblemId: string | undefined;
+  let smokeProblemTitle = "";
+  let smokeAssignmentId: string | undefined;
+  let smokeAssignmentTitle = "";
+  let smokeDraftAssignmentId: string | undefined;
+  const smokeAssignmentIds: string[] = [];
+  const smokeProblemIds: string[] = [];
+  const smokeHiddenInput = `smoke-hidden-input-${smokeSuffix}\n`;
+  const smokeHiddenOutput = `smoke-hidden-output-${smokeSuffix}\n`;
   let passed = 0;
 
   async function step(name: string, fn: () => Promise<void>): Promise<void> {
@@ -608,6 +666,100 @@ async function main(): Promise<void> {
       assert.equal(analytics.submissions.available, false);
     });
 
+    await step("phase 3 admin assignment and problem bank pages use live data", async () => {
+      const pageChecks: Array<[string, string[]]> = [
+        ["/admin/assignments", ["Assignments", "Loops and Number Basics"]],
+        ["/admin/assignments/new", ["Create assignment", "Assignment details"]],
+        ["/admin/problems", ["Problem Bank", "Sum of Digits", "Reverse a String"]],
+        ["/admin/problems/new", ["Create problem", "Problem details"]],
+      ];
+      for (const [path, markers] of pageChecks) {
+        const response = await adminClient.request(path);
+        const body = await expectStatus(response, 200, `GET ${path}`);
+        assert.match(
+          response.headers.get("content-type") ?? "",
+          /text\/html/i,
+          `${path} should render HTML`,
+        );
+        for (const marker of markers) {
+          assert.ok(
+            body.includes(marker),
+            `${path} should include ${JSON.stringify(marker)}`,
+          );
+        }
+      }
+
+      const assignmentListBody = await expectStatus(
+        await adminClient.request(
+          "/api/v1/admin/assignments?q=Loops%20and%20Number%20Basics",
+        ),
+        200,
+        "GET /api/v1/admin/assignments",
+      );
+      const assignmentList = JSON.parse(assignmentListBody) as JsonEnvelope<
+        Array<{ id: string; title: string; status: string; labId: string }>
+      >;
+      const seededAssignment = assignmentList.data.find(
+        (entry) => entry.title === "Loops and Number Basics",
+      );
+      assert.ok(seededAssignment, "seeded published assignment should be listed");
+      assert.equal(seededAssignment.status, "PUBLISHED");
+      seedAssignmentId = seededAssignment.id;
+      seedLabId = seededAssignment.labId;
+
+      const assignmentDetailBody = await expectStatus(
+        await adminClient.request(
+          `/api/v1/admin/assignments/${seedAssignmentId}`,
+        ),
+        200,
+        "GET /api/v1/admin/assignments/[id]",
+      );
+      const assignmentDetail = (
+        JSON.parse(assignmentDetailBody) as JsonEnvelope<{
+          id: string;
+          labId: string;
+          questions: Array<{ problem: { title: string } }>;
+        }>
+      ).data;
+      assert.equal(assignmentDetail.labId, seedLabId);
+      assert.ok(
+        assignmentDetail.questions.some(
+          (question) => question.problem.title === "Sum of Digits",
+        ),
+        "seeded assignment should include Sum of Digits",
+      );
+      const assignmentPageBody = await expectStatus(
+        await adminClient.request(`/admin/assignments/${seedAssignmentId}`),
+        200,
+        "GET /admin/assignments/[id]",
+      );
+      assert.match(assignmentPageBody, /Loops and Number Basics/);
+      assert.match(assignmentPageBody, /Sum of Digits/);
+
+      const problemListBody = await expectStatus(
+        await adminClient.request("/api/v1/admin/problems?q=Sum%20of%20Digits"),
+        200,
+        "GET /api/v1/admin/problems",
+      );
+      const problemList = JSON.parse(problemListBody) as JsonEnvelope<
+        Array<{ id: string; title: string; status: string; isLocked: boolean }>
+      >;
+      const seededProblem = problemList.data.find(
+        (entry) => entry.title === "Sum of Digits",
+      );
+      assert.ok(seededProblem, "seeded problem should be listed");
+      assert.equal(seededProblem.status, "PUBLISHED");
+      assert.equal(seededProblem.isLocked, true);
+      seedProblemId = seededProblem.id;
+
+      const problemPageBody = await expectStatus(
+        await adminClient.request(`/admin/problems/${seedProblemId}`),
+        200,
+        "GET /admin/problems/[id]",
+      );
+      assert.match(problemPageBody, /Sum of Digits/);
+    });
+
     await step("CSV exports return safe downloadable files", async () => {
       const exportChecks: Array<[string, string[]]> = [
         [
@@ -873,6 +1025,411 @@ async function main(): Promise<void> {
       );
     });
 
+    await step("teacher phase 3 pages render live scoped teaching data", async () => {
+      assert.ok(seedAssignmentId, "seeded assignment id should be loaded");
+      assert.ok(seedProblemId, "seeded problem id should be loaded");
+      assert.ok(seedLabId, "seeded lab id should be loaded");
+
+      const pageChecks: Array<[string, string[]]> = [
+        ["/teacher/dashboard", ["Published assignments", "Question bank", "LAB-PROG-1"]],
+        ["/teacher/lab", ["My Lab", "LAB-PROG-1"]],
+        ["/teacher/students", ["Students", "STU-2026-0001"]],
+        ["/teacher/assignments", ["Assignments", "Loops and Number Basics"]],
+        [
+          `/teacher/assignments/${seedAssignmentId}`,
+          ["Loops and Number Basics", "Sum of Digits"],
+        ],
+        ["/teacher/problems", ["Question Bank", "Sum of Digits", "Reverse a String"]],
+        [`/teacher/problems/${seedProblemId}`, ["Sum of Digits"]],
+        ["/teacher/submissions", ["Submissions", "Loops and Number Basics"]],
+      ];
+      for (const [path, markers] of pageChecks) {
+        const response = await teacherClient.request(path);
+        const body = await expectStatus(response, 200, `GET ${path}`);
+        assert.match(
+          response.headers.get("content-type") ?? "",
+          /text\/html/i,
+          `${path} should render HTML`,
+        );
+        for (const marker of markers) {
+          assert.ok(
+            body.includes(marker),
+            `${path} should include ${JSON.stringify(marker)}`,
+          );
+        }
+      }
+      await expectStatus(
+        await teacherClient.request("/teacher/assignments/new"),
+        200,
+        "GET /teacher/assignments/new",
+      );
+      await expectStatus(
+        await teacherClient.request("/teacher/problems/new"),
+        200,
+        "GET /teacher/problems/new",
+      );
+
+      const assignmentListBody = await expectStatus(
+        await teacherClient.request(
+          "/api/v1/teacher/assignments?q=Loops%20and%20Number%20Basics",
+        ),
+        200,
+        "GET /api/v1/teacher/assignments",
+      );
+      const assignmentList = JSON.parse(assignmentListBody) as JsonEnvelope<
+        Array<{ id: string; title: string; labId: string; status: string }>
+      >;
+      const seededAssignment = assignmentList.data.find(
+        (entry) => entry.title === "Loops and Number Basics",
+      );
+      assert.ok(seededAssignment, "teacher should see the seeded assignment");
+      assert.equal(seededAssignment.labId, seedLabId);
+      assert.equal(seededAssignment.status, "PUBLISHED");
+
+      const assignmentDetailBody = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/teacher/assignments/${seedAssignmentId}`,
+        ),
+        200,
+        "GET /api/v1/teacher/assignments/[id]",
+      );
+      const assignmentDetail = (
+        JSON.parse(assignmentDetailBody) as JsonEnvelope<{
+          questions: Array<{ problem: { title: string } }>;
+        }>
+      ).data;
+      assert.ok(
+        assignmentDetail.questions.some(
+          (question) => question.problem.title === "Sum of Digits",
+        ),
+      );
+
+      const publishedProblemBody = await expectStatus(
+        await teacherClient.request(
+          "/api/v1/teacher/problems?q=Sum%20of%20Digits",
+        ),
+        200,
+        "GET /api/v1/teacher/problems (published)",
+      );
+      const publishedProblems = JSON.parse(publishedProblemBody) as JsonEnvelope<
+        Array<{ id: string; title: string; labId: string; isLocked: boolean }>
+      >;
+      const publishedProblem = publishedProblems.data.find(
+        (entry) => entry.title === "Sum of Digits",
+      );
+      assert.ok(publishedProblem, "published seeded problem should be listed");
+      assert.equal(publishedProblem.labId, seedLabId);
+      assert.equal(publishedProblem.isLocked, true);
+
+      const draftProblemBody = await expectStatus(
+        await teacherClient.request(
+          "/api/v1/teacher/problems?q=Reverse%20a%20String",
+        ),
+        200,
+        "GET /api/v1/teacher/problems (draft)",
+      );
+      const draftProblems = JSON.parse(draftProblemBody) as JsonEnvelope<
+        Array<{ title: string; status: string }>
+      >;
+      const draftProblem = draftProblems.data.find(
+        (entry) => entry.title === "Reverse a String",
+      );
+      assert.ok(draftProblem, "draft seeded problem should be listed");
+      assert.equal(draftProblem.status, "DRAFT");
+
+      const studentRecord = await prisma.student.findFirst({
+        where: { user: { email: STUDENT_EMAIL } },
+        select: { id: true },
+      });
+      assert.ok(studentRecord, "seeded student profile should exist");
+      const studentPageBody = await expectStatus(
+        await teacherClient.request(`/teacher/students/${studentRecord.id}`),
+        200,
+        "GET /teacher/students/[id]",
+      );
+      assert.match(studentPageBody, /Aarav Mehta/);
+      assert.match(studentPageBody, /Loops and Number Basics/);
+    });
+
+    await step("teacher creates a coding problem and assignment, publishes, and hits lock guards", async () => {
+      assert.ok(seedLabId, "seeded lab id should be loaded");
+
+      const missingOrigin = await teacherClient.request(
+        "/api/v1/teacher/assignments",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            title: "Smoke Missing Origin Assignment",
+            description: "Should be blocked by CSRF protection.",
+            startAt: "2026-12-01T00:00:00.000Z",
+            dueAt: "2027-02-01T18:00:00.000Z",
+          }),
+        },
+      );
+      const missingOriginBody = await expectStatus(
+        missingOrigin,
+        403,
+        "POST teacher assignment without origin",
+      );
+      assert.equal(
+        (JSON.parse(missingOriginBody) as ErrorEnvelope).error.code,
+        "CSRF_ORIGIN_MISSING",
+      );
+
+      const wrongType = await teacherClient.request(
+        "/api/v1/teacher/assignments",
+        {
+          method: "POST",
+          headers: { origin: baseUrl, "content-type": "text/plain" },
+          body: JSON.stringify({
+            title: "Smoke Wrong Type Assignment",
+            description: "Should be blocked by JSON enforcement.",
+            startAt: "2026-12-01T00:00:00.000Z",
+            dueAt: "2027-02-01T18:00:00.000Z",
+          }),
+        },
+      );
+      const wrongTypeBody = await expectStatus(
+        wrongType,
+        415,
+        "POST teacher assignment with text/plain",
+      );
+      assert.equal(
+        (JSON.parse(wrongTypeBody) as ErrorEnvelope).error.code,
+        "UNSUPPORTED_MEDIA_TYPE",
+      );
+
+      smokeProblemTitle = `Smoke Problem ${smokeSuffix}`;
+      const problemResponse = await teacherClient.request(
+        "/api/v1/teacher/problems",
+        {
+          method: "POST",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({
+            title: smokeProblemTitle,
+            description: "Smoke test coding problem description.",
+            difficulty: "EASY",
+            labId: randomUUID(),
+            visibility: "PUBLIC",
+            timeLimitMs: 2000,
+            memoryLimitKb: 131072,
+            templates: [
+              {
+                language: "PYTHON",
+                starterCode: "def solve(value):\n    # smoke\n    pass\n",
+              },
+            ],
+            testCases: [
+              {
+                input: "visible-input\n",
+                expectedOutput: "visible-output\n",
+                explanation: "Visible smoke sample",
+                isHidden: false,
+              },
+              {
+                input: smokeHiddenInput,
+                expectedOutput: smokeHiddenOutput,
+                explanation: null,
+                isHidden: true,
+              },
+            ],
+          }),
+        },
+      );
+      const problemBody = await expectStatus(
+        problemResponse,
+        201,
+        "POST /api/v1/teacher/problems",
+      );
+      const problem = (
+        JSON.parse(problemBody) as JsonEnvelope<{
+          id: string;
+          labId: string;
+          visibility: string;
+          status: string;
+          slug: string;
+        }>
+      ).data;
+      assert.equal(problem.labId, seedLabId);
+      assert.equal(problem.visibility, "LAB");
+      assert.equal(problem.status, "DRAFT");
+      smokeProblemId = problem.id;
+      smokeProblemIds.push(problem.id);
+
+      smokeAssignmentTitle = `Smoke Assignment ${smokeSuffix}`;
+      const assignmentResponse = await teacherClient.request(
+        "/api/v1/teacher/assignments",
+        {
+          method: "POST",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({
+            title: smokeAssignmentTitle,
+            description: "Smoke test assignment description.",
+            instructions: "Submit one solution per question.",
+            startAt: "2026-12-01T00:00:00.000Z",
+            dueAt: "2027-02-01T18:00:00.000Z",
+            labId: randomUUID(),
+          }),
+        },
+      );
+      const assignmentBody = await expectStatus(
+        assignmentResponse,
+        201,
+        "POST /api/v1/teacher/assignments",
+      );
+      const assignment = (
+        JSON.parse(assignmentBody) as JsonEnvelope<{
+          id: string;
+          labId: string;
+          status: string;
+          title: string;
+        }>
+      ).data;
+      assert.equal(assignment.labId, seedLabId);
+      assert.equal(assignment.status, "DRAFT");
+      smokeAssignmentId = assignment.id;
+      smokeAssignmentIds.push(assignment.id);
+
+      const addQuestionResponse = await teacherClient.request(
+        `/api/v1/teacher/assignments/${assignment.id}/questions`,
+        {
+          method: "POST",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({ problemId: problem.id, points: 20 }),
+        },
+      );
+      const withQuestion = (
+        JSON.parse(
+          await expectStatus(
+            addQuestionResponse,
+            201,
+            "POST teacher assignment question",
+          ),
+        ) as JsonEnvelope<{
+          questions: Array<{ id: string; points: number }>;
+          totalPoints: number;
+        }>
+      ).data;
+      assert.equal(withQuestion.questions.length, 1);
+      assert.equal(withQuestion.totalPoints, 20);
+
+      const publishResponse = await teacherClient.request(
+        `/api/v1/teacher/assignments/${assignment.id}/publish`,
+        {
+          method: "POST",
+          headers: { origin: baseUrl },
+        },
+      );
+      const published = (
+        JSON.parse(
+          await expectStatus(
+            publishResponse,
+            200,
+            "POST teacher assignment publish",
+          ),
+        ) as JsonEnvelope<{ status: string; isLocked: boolean }>
+      ).data;
+      assert.equal(published.status, "PUBLISHED");
+      assert.equal(published.isLocked, true);
+
+      const problemAfterPublish = (
+        JSON.parse(
+          await expectStatus(
+            await teacherClient.request(
+              `/api/v1/teacher/problems/${problem.id}`,
+            ),
+            200,
+            "GET smoke problem after publish",
+          ),
+        ) as JsonEnvelope<{ status: string; isLocked: boolean }>
+      ).data;
+      assert.equal(problemAfterPublish.status, "PUBLISHED");
+      assert.equal(problemAfterPublish.isLocked, true);
+
+      const lockedUpdate = await teacherClient.request(
+        `/api/v1/teacher/assignments/${assignment.id}`,
+        {
+          method: "PATCH",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({ title: "Smoke Locked Edit" }),
+        },
+      );
+      const lockedUpdateBody = await expectStatus(
+        lockedUpdate,
+        409,
+        "PATCH published assignment as teacher",
+      );
+      assert.equal(
+        (JSON.parse(lockedUpdateBody) as ErrorEnvelope).error.code,
+        "ASSIGNMENT_LOCKED",
+      );
+
+      const overrideAttempt = await teacherClient.request(
+        `/api/v1/teacher/assignments/${assignment.id}`,
+        {
+          method: "PATCH",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({
+            title: "Smoke Teacher Override Attempt",
+            overrideReason: "Teacher cannot override locked content",
+          }),
+        },
+      );
+      const overrideAttemptBody = await expectStatus(
+        overrideAttempt,
+        403,
+        "teacher override attempt",
+      );
+      assert.equal(
+        (JSON.parse(overrideAttemptBody) as ErrorEnvelope).error.code,
+        "OVERRIDE_FORBIDDEN",
+      );
+
+      const lockedProblemEdit = await teacherClient.request(
+        `/api/v1/teacher/problems/${problem.id}`,
+        {
+          method: "PATCH",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({ title: "Smoke Locked Problem Edit" }),
+        },
+      );
+      const lockedProblemBody = await expectStatus(
+        lockedProblemEdit,
+        409,
+        "PATCH locked problem as teacher",
+      );
+      assert.equal(
+        (JSON.parse(lockedProblemBody) as ErrorEnvelope).error.code,
+        "PROBLEM_LOCKED",
+      );
+
+      const draftAssignmentResponse = await teacherClient.request(
+        "/api/v1/teacher/assignments",
+        {
+          method: "POST",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({
+            title: `Smoke Draft Assignment ${smokeSuffix}`,
+            description: "Draft assignment must stay hidden from students.",
+            startAt: "2026-12-01T00:00:00.000Z",
+            dueAt: "2027-02-01T18:00:00.000Z",
+          }),
+        },
+      );
+      const draftAssignment = (
+        JSON.parse(
+          await expectStatus(
+            draftAssignmentResponse,
+            201,
+            "POST teacher draft assignment",
+          ),
+        ) as JsonEnvelope<{ id: string }>
+      ).data;
+      smokeDraftAssignmentId = draftAssignment.id;
+      smokeAssignmentIds.push(draftAssignment.id);
+    });
+
     await step("teacher logout clears the session", async () => {
       const logoutResponse = await teacherClient.logout();
       await expectStatus(logoutResponse, 200, "POST /api/auth/signout");
@@ -885,6 +1442,140 @@ async function main(): Promise<void> {
         await teacherClient.request("/teacher/dashboard"),
         "/login",
         "GET /teacher/dashboard after logout",
+      );
+    });
+
+    console.log("\nPhase 3 super admin overrides");
+    await step("super admin locked edits require recorded override reasons and are audited", async () => {
+      assert.ok(smokeAssignmentId, "smoke assignment id must exist");
+      assert.ok(smokeProblemId, "smoke problem id must exist");
+
+      const missingAssignmentReason = await adminClient.request(
+        `/api/v1/admin/assignments/${smokeAssignmentId}`,
+        {
+          method: "PATCH",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({ title: "Smoke Override Without Reason" }),
+        },
+      );
+      const missingAssignmentBody = await expectStatus(
+        missingAssignmentReason,
+        422,
+        "admin locked assignment edit without reason",
+      );
+      assert.equal(
+        (JSON.parse(missingAssignmentBody) as ErrorEnvelope).error.code,
+        "OVERRIDE_REASON_REQUIRED",
+      );
+
+      const overriddenTitle = `${smokeAssignmentTitle} (Admin Override)`;
+      const overrideResponse = await adminClient.request(
+        `/api/v1/admin/assignments/${smokeAssignmentId}`,
+        {
+          method: "PATCH",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({
+            title: overriddenTitle,
+            overrideReason: "Smoke test super admin correction",
+          }),
+        },
+      );
+      const overridden = (
+        JSON.parse(
+          await expectStatus(
+            overrideResponse,
+            200,
+            "admin locked assignment override",
+          ),
+        ) as JsonEnvelope<{ title: string; status: string }>
+      ).data;
+      assert.equal(overridden.title, overriddenTitle);
+      assert.equal(overridden.status, "PUBLISHED");
+      smokeAssignmentTitle = overriddenTitle;
+
+      const assignmentAudit = (
+        JSON.parse(
+          await expectStatus(
+            await adminClient.request(
+              `/api/v1/admin/audit-logs?q=${encodeURIComponent(smokeAssignmentId)}&pageSize=20`,
+            ),
+            200,
+            "GET audit logs for smoke assignment",
+          ),
+        ) as JsonEnvelope<
+          Array<{ action: string; entityId: string | null }>
+        >
+      ).data;
+      assert.ok(
+        assignmentAudit.some(
+          (entry) =>
+            entry.entityId === smokeAssignmentId &&
+            entry.action === "ASSIGNMENT_OVERRIDE_UPDATED",
+        ),
+        "assignment override should be audited",
+      );
+
+      const missingProblemReason = await adminClient.request(
+        `/api/v1/admin/problems/${smokeProblemId}`,
+        {
+          method: "PATCH",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({ title: "Smoke Problem Override Without Reason" }),
+        },
+      );
+      const missingProblemBody = await expectStatus(
+        missingProblemReason,
+        422,
+        "admin locked problem edit without reason",
+      );
+      assert.equal(
+        (JSON.parse(missingProblemBody) as ErrorEnvelope).error.code,
+        "OVERRIDE_REASON_REQUIRED",
+      );
+
+      const overriddenProblemTitle = `${smokeProblemTitle} (Admin Override)`;
+      const problemOverrideResponse = await adminClient.request(
+        `/api/v1/admin/problems/${smokeProblemId}`,
+        {
+          method: "PATCH",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({
+            title: overriddenProblemTitle,
+            overrideReason: "Smoke test problem wording correction",
+          }),
+        },
+      );
+      const overriddenProblem = (
+        JSON.parse(
+          await expectStatus(
+            problemOverrideResponse,
+            200,
+            "admin locked problem override",
+          ),
+        ) as JsonEnvelope<{ title: string }>
+      ).data;
+      assert.equal(overriddenProblem.title, overriddenProblemTitle);
+
+      const problemAudit = (
+        JSON.parse(
+          await expectStatus(
+            await adminClient.request(
+              `/api/v1/admin/audit-logs?q=${encodeURIComponent(smokeProblemId)}&pageSize=20`,
+            ),
+            200,
+            "GET audit logs for smoke problem",
+          ),
+        ) as JsonEnvelope<
+          Array<{ action: string; entityId: string | null }>
+        >
+      ).data;
+      assert.ok(
+        problemAudit.some(
+          (entry) =>
+            entry.entityId === smokeProblemId &&
+            entry.action === "PROBLEM_OVERRIDE_UPDATED",
+        ),
+        "problem override should be audited",
       );
     });
 
@@ -935,6 +1626,105 @@ async function main(): Promise<void> {
         const body = await expectStatus(response, 403, `GET ${path} as student`);
         assert.equal((JSON.parse(body) as ErrorEnvelope).error.code, "FORBIDDEN");
       }
+    });
+
+    await step("student sees published targeted assignments without hidden tests", async () => {
+      assert.ok(smokeAssignmentId, "smoke assignment id must exist");
+      assert.ok(smokeDraftAssignmentId, "smoke draft assignment id must exist");
+
+      const teacherBlock = await studentClient.request(
+        "/api/v1/teacher/assignments",
+      );
+      const teacherBlockBody = await expectStatus(
+        teacherBlock,
+        403,
+        "GET teacher assignments as student",
+      );
+      assert.equal(
+        (JSON.parse(teacherBlockBody) as ErrorEnvelope).error.code,
+        "FORBIDDEN",
+      );
+
+      const listBody = await expectStatus(
+        await studentClient.request("/api/v1/student/assignments"),
+        200,
+        "GET /api/v1/student/assignments",
+      );
+      const listPayload = JSON.parse(listBody) as JsonEnvelope<
+        Array<{ id: string; title: string; lab: { code: string } }>
+      >;
+      const smokeListItem = listPayload.data.find(
+        (entry) => entry.id === smokeAssignmentId,
+      );
+      assert.ok(
+        smokeListItem,
+        "published smoke assignment should be visible to the enrolled student",
+      );
+      assert.equal(smokeListItem.title, smokeAssignmentTitle);
+      assert.ok(
+        listPayload.data.some(
+          (entry) => entry.title === "Loops and Number Basics",
+        ),
+        "seeded published assignment should be visible to the student",
+      );
+      assert.ok(
+        !listPayload.data.some((entry) => entry.id === smokeDraftAssignmentId),
+        "draft assignment must not be listed for students",
+      );
+
+      const draftDetail = await studentClient.request(
+        `/api/v1/student/assignments/${smokeDraftAssignmentId}`,
+      );
+      const draftDetailBody = await expectStatus(
+        draftDetail,
+        404,
+        "GET draft assignment as student",
+      );
+      assert.equal(
+        (JSON.parse(draftDetailBody) as ErrorEnvelope).error.code,
+        "NOT_FOUND",
+      );
+
+      const detailResponse = await studentClient.request(
+        `/api/v1/student/assignments/${smokeAssignmentId}`,
+      );
+      const detailRaw = await expectStatus(
+        detailResponse,
+        200,
+        "GET published smoke assignment as student",
+      );
+      assert.ok(
+        !detailRaw.includes(smokeHiddenInput.trim()),
+        "hidden test input must not be exposed to students",
+      );
+      assert.ok(
+        !detailRaw.includes(smokeHiddenOutput.trim()),
+        "hidden test output must not be exposed to students",
+      );
+      assert.ok(
+        !detailRaw.includes("isHidden"),
+        "hidden test metadata must not be exposed to students",
+      );
+      const detail = (
+        JSON.parse(detailRaw) as JsonEnvelope<{
+          id: string;
+          title: string;
+          totalPoints: number;
+          questions: Array<{
+            problem: {
+              testCases: Array<{ input: string }>;
+              hiddenTestCount: number;
+            };
+          }>;
+        }>
+      ).data;
+      assert.equal(detail.title, smokeAssignmentTitle);
+      assert.equal(detail.totalPoints, 20);
+      assert.equal(detail.questions[0]?.problem.hiddenTestCount, 1);
+      assert.deepEqual(
+        detail.questions[0]?.problem.testCases.map((entry) => entry.input),
+        ["visible-input\n"],
+      );
     });
 
     console.log("\nAdmin reset, forced password change, and session invalidation");
@@ -1131,6 +1921,7 @@ async function main(): Promise<void> {
     });
   } finally {
     await cleanupThrowawayUser(throwawayUserId, throwawayEmail);
+    await cleanupSmokeTeaching(smokeAssignmentIds, smokeProblemIds);
     await cleanupSmokeDepartment(smokeDepartmentId);
     const rateLimitUserIds = [adminId, throwawayUserId].filter(
       (id): id is string => typeof id === "string",

@@ -21,6 +21,7 @@ next-env.d.ts
 
 # local development services and scratch data
 /.local/
+/dump.rdb
 *.log
 
 # environment files

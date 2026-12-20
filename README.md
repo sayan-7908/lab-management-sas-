@@ -2,7 +2,7 @@
 
 A lab-centric coding and laboratory management platform for colleges, built with Next.js App Router, TypeScript, PostgreSQL, Prisma, Redis, Auth.js, and Argon2id.
 
-**Current status:** Phase 1 (Foundation, Database, Authentication, RBAC, Layouts) and Phase 2 (Super Admin Organization and Lab Management) are complete and verified. Phase 3 has not started and requires explicit approval. See [`docs/roadmap.md`](docs/roadmap.md) for the phase plan.
+**Current status:** Phase 1 (Foundation, Database, Authentication, RBAC, Layouts), Phase 2 (Super Admin Organization and Lab Management), and Phase 3 (Teacher Dashboard, Assignments, and Question Authoring) are complete and verified. Phase 4 has not started and requires explicit approval. See [`docs/roadmap.md`](docs/roadmap.md) for the phase plan.
 
 ## Phase 1 overview
 
@@ -23,6 +23,15 @@ A lab-centric coding and laboratory management platform for colleges, built with
 - **Announcements and settings:** targeted announcements (all, role, department, lab) with priority and publish/expiry windows; system settings for college name, IANA timezone, and active academic session.
 - **Analytics and exports:** live counts for accounts, academics, labs, enrollments, announcements, department summaries, and lab utilization; CSV exports for students, teachers, and labs with spreadsheet formula-injection neutralization. Submission analytics is explicitly marked unavailable until Phase 4.
 - **Audit and security:** every `/admin/*` page and `/api/v1/admin/*` endpoint requires server-side `SUPER_ADMIN` authorization; mutations enforce same-origin and JSON checks and write audit entries; a read-only audit log page supports search, filters, pagination, and metadata inspection.
+
+## Phase 3 overview
+
+- **Teacher workspace:** live dashboard with the assigned lab, active students, published/open assignments, question-bank counts, and upcoming deadlines; read-only lab overview, student roster with filters, student detail, and a submissions readiness page that explicitly marks submission review and grading unavailable until Phases 4–5.
+- **Assignment management:** create/edit draft assignments with start/deadline, instructions, late policy, and batch targeting; add, update, remove, and reorder questions; publish (validating questions, future deadline, starter templates, visible/hidden tests, and limits), unpublish/archive, and delete drafts. Published/archived assignments, published or archived problems, and problems used in published assignments are locked for teachers.
+- **Question Bank:** lab-scoped coding problems with title, description, input/output format, constraints, Easy/Medium/Hard difficulty, starter templates for Python/C/C++/Java/JavaScript, visible and hidden test cases, ordering, and execution time/memory limits. Problem status transitions enforce readiness, and problems attached to active (draft or published) assignments cannot be archived or deleted by teachers.
+- **Scoping and security:** teacher lab ownership is always resolved from the active `TeacherLabAssignment` (never client-supplied `labId`); cross-lab resources return 404 and missing active labs return 403 `NO_ACTIVE_LAB`; mutations enforce same-origin and JSON checks, Zod validation, and audit logging.
+- **Super Admin oversight:** admin assignment and problem-bank pages with live lists, details, and override support. Locked-content overrides require a recorded reason and write audit entries (`ASSIGNMENT_OVERRIDE_UPDATED`, `PROBLEM_OVERRIDE_UPDATED`, and question/test-case override actions); teacher attempts to use overrides are rejected.
+- **Student assignment API:** `/api/v1/student/assignments` lists only published assignments in labs with active enrollment and matching batch targeting; detail responses filter hidden test cases at query time and expose only a hidden-test count. Draft or untargeted assignments return 404. The full coding workspace remains Phase 4.
 
 ## Tech stack
 
@@ -104,7 +113,7 @@ Point `DATABASE_URL` and `TEST_DATABASE_URL` in `.env` at `127.0.0.1:5433` (inst
 | Teacher | `teacher@collegecodehub.local` | `SEED_DEMO_PASSWORD` |
 | Student | `student@collegecodehub.local` | `SEED_DEMO_PASSWORD` |
 
-The seed also creates Phase 2 demo data: CSE and ECE departments, 8 semesters, the active `2026-2027` and inactive `2025-2026` academic sessions, CSE and ECE batches and courses, the active lab `LAB-PROG-1` assigned to the demo teacher, a draft `LAB-NET-1` lab, a lab batch, an active student enrollment, a weekly lab schedule, a global announcement, and minimal system settings. It is idempotent and preserves existing account passwords when re-run. It refuses to run with `NODE_ENV=production` unless `ALLOW_PRODUCTION_SEED=true` is set explicitly.
+The seed also creates Phase 2 and Phase 3 demo data: CSE and ECE departments, 8 semesters, the active `2026-2027` and inactive `2025-2026` academic sessions, CSE and ECE batches and courses, the active lab `LAB-PROG-1` assigned to the demo teacher, a draft `LAB-NET-1` lab, a lab batch, an active student enrollment, a weekly lab schedule, a global announcement, Phase 3 coding content (published problem `Sum of Digits` with a Python starter template and visible/hidden tests, draft problem `Reverse a String`, and published whole-lab assignment `Loops and Number Basics` due 2027-01-15), and minimal system settings. It is idempotent and preserves existing account passwords when re-run. It refuses to run with `NODE_ENV=production` unless `ALLOW_PRODUCTION_SEED=true` is set explicitly.
 
 ## Environment variables
 
@@ -149,9 +158,9 @@ The seed also creates Phase 2 demo data: CSE and ECE departments, 8 semesters, t
 
 ## Testing
 
-- **Unit tests** (`tests/unit`): Argon2id hashing/verification/rehash detection, validation schemas (including Phase 2 admin payloads and query filters), role/callback/redirect rules, session validity logic, rate limiter stores (including Lua script parsing and fallback), API errors/CSRF/content-type/request-body helpers, admin route auth/CSRF wrappers, query parsing, CSV escaping/formula neutralization, and formatting helpers.
-- **Integration tests** (`tests/integration`): database constraints (partial unique indexes, checks, lower-email uniqueness), credential authentication/lockout/rate limiting/rehash/audit, password change and admin reset with `sessionVersion` invalidation, Phase 2 admin reference data, student/teacher management, lab lifecycle and one-teacher/one-lab enforcement, enrollments/schedules, announcements/settings/audit logs/analytics/CSV exports, dashboard queries, idempotent seeding, and live Redis rate limiting. Tests run sequentially, apply migrations to the test database, truncate application tables between tests, and refuse to run unless the database name contains `test`. The live Redis suite skips itself if Redis is unreachable.
-- **Smoke test** (`scripts/smoke-test.ts`): run `npm run build && npm run start` in one terminal, then `npm run smoke` in another (or set `SMOKE_BASE_URL` if the server is elsewhere). It verifies health, public/protected redirects, login/logout for all roles, cross-role page/API denials (including teacher/student denials from admin management APIs), Phase 2 admin pages and live data, analytics, CSV exports, CSRF/content-type enforcement, audited department create/update/delete, admin reset, forced password change, session invalidation, and CSRF cookie handling with a cookie jar. It creates and removes one throwaway student account and one throwaway department (including their audit entries) and requires the seeded admin and demo credentials in `.env`.
+- **Unit tests** (`tests/unit`): Argon2id hashing/verification/rehash detection, validation schemas (including Phase 2 admin payloads and query filters and Phase 3 teaching/assignment/problem payloads), role/callback/redirect rules, session validity logic, rate limiter stores (including Lua script parsing and fallback), API errors/CSRF/content-type/request-body helpers, admin and teacher route auth/CSRF wrappers, Phase 3 scope/readiness/lock/override helpers, query parsing, CSV escaping/formula neutralization, and formatting helpers.
+- **Integration tests** (`tests/integration`): database constraints (partial unique indexes, checks, lower-email uniqueness), credential authentication/lockout/rate limiting/rehash/audit, password change and admin reset with `sessionVersion` invalidation, Phase 2 admin reference data, student/teacher management, lab lifecycle and one-teacher/one-lab enforcement, enrollments/schedules, announcements/settings/audit logs/analytics/CSV exports, Phase 3 problem and assignment lifecycle, publish readiness, teacher lock and override guards, audited super-admin overrides, test-case/question reordering, teacher workspace/roster/student detail, student assignment targeting and hidden-test filtering, route-level API authorization/CSRF/JSON checks, dashboard queries, idempotent seeding, and live Redis rate limiting. Tests run sequentially, apply migrations to the test database, truncate application tables between tests, and refuse to run unless the database name contains `test`. The live Redis suite skips itself if Redis is unreachable.
+- **Smoke test** (`scripts/smoke-test.ts`): run `npm run build && npm run start` in one terminal, then `npm run smoke` in another (or set `SMOKE_BASE_URL` if the server is elsewhere). It verifies health, public/protected redirects, login/logout for all roles, cross-role page/API denials (including teacher/student denials from admin management APIs), Phase 2 admin pages and live data, analytics, CSV exports, Phase 3 admin and teacher pages, live teacher assignment/problem APIs, problem and assignment creation/publish, teacher lock and override guards, audited super-admin overrides, student assignment visibility with hidden-test filtering, CSRF/content-type enforcement, audited department create/update/delete, admin reset, forced password change, session invalidation, and CSRF cookie handling with a cookie jar. It creates and removes one throwaway student account, one throwaway department, and throwaway Phase 3 assignments/problems (including their audit entries) and requires the seeded admin and demo credentials in `.env`.
 
 ## Docker
 
@@ -182,7 +191,7 @@ docker compose run --rm -e NODE_ENV=development migrate npm run db:seed
 
 The `migrate` service uses the builder image (with Prisma CLI and seed tooling); `web` runs the minimal Next.js standalone output as a non-root user. PostgreSQL and Redis are not published to the host in `docker-compose.yml`; the web app is published on `APP_PORT` (default 3000). The web container health check calls `/api/v1/health`.
 
-> Note: Docker execution could not be performed in the local development environment used to build Phases 1–2 because Docker Desktop/WSL was unavailable. Compose files and the Dockerfile were YAML-validated, and the standalone output was packaged and smoke-tested outside the repo, but the Docker image build and Compose stack (including the Phase 2 migration) still need to be run once on a Docker-capable host.
+> Note: Docker execution could not be performed in the local development environment used to build Phases 1–3 because Docker Desktop/WSL was unavailable. Compose files and the Dockerfile were YAML-validated, and the standalone output was packaged and smoke-tested outside the repo, but the Docker image build and Compose stack (including the Phase 2 and Phase 3 migrations) still need to be run once on a Docker-capable host.
 
 ## CI
 
@@ -194,10 +203,11 @@ The `migrate` service uses the builder image (with Prisma CLI and seed tooling);
 - JWT claims are never trusted alone: server components and route handlers reload the user and verify status, role, soft-delete state, and `sessionVersion` from PostgreSQL.
 - Mutating custom APIs require `Origin`/`Referer` same-origin validation and `Content-Type: application/json`. Auth.js endpoints retain their built-in CSRF token protection.
 - Login responses are generic; lockout, rate-limit, rehash, and authentication events are recorded in `AuditLog` without secrets.
+- Teacher resources are always scoped through the active `TeacherLabAssignment`, not client-provided lab IDs; student assignment responses filter hidden test cases at the query level and expose only a hidden-test count.
 - `NEXTAUTH_SECRET`, database credentials, seed passwords, and session cookies are excluded from Git via `.gitignore` and from Docker build context via `.dockerignore`.
 
 ## Documentation
 
 - [`docs/architecture.md`](docs/architecture.md) — approved architecture and RBAC/deployment decisions
-- [`docs/database.md`](docs/database.md) — schema design and implementation status through Phase 2
-- [`docs/roadmap.md`](docs/roadmap.md) — phase plan; Phase 1–2 verification summaries and Phase 3 gate
+- [`docs/database.md`](docs/database.md) — schema design and implementation status through Phase 3
+- [`docs/roadmap.md`](docs/roadmap.md) — phase plan; Phase 1–3 verification summaries and Phase 4 gate

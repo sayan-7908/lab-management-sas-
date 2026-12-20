@@ -74,6 +74,8 @@ Verification summary:
 
 ## Phase 3 — Teacher Dashboard, Assignments, and Question Authoring
 
+**Status:** Complete — verified 2026-12-20.
+
 **Goal:** A teacher can manage their own lab’s assignments and coding questions end-to-end.
 
 Deliverables:
@@ -95,6 +97,18 @@ Acceptance criteria:
 - Hidden test cases are visible only to the owning teacher and super admin.
 - A teacher cannot create an assignment for another lab.
 - Publishing a valid assignment makes it visible to the correct targeted students.
+
+Verification summary:
+
+- `npm run verify` passes: ESLint (zero warnings), TypeScript strict typecheck, unit tests (13 files / 132 tests), integration tests (16 files / 71 tests against PostgreSQL 17 and Redis), and production build.
+- Prisma schema validates; migration `20261219110432_phase3_assignments_and_problems` is applied and `prisma migrate status` reports the database schema is up to date. The migration adds the approved Phase 3 enums/models plus SQL checks for assignment timelines and late penalties, positive points and ordering, problem limits and visibility/lab scoping, and test-case ordering.
+- Seed runs successfully and remains idempotent. It adds Phase 3 demo data: published problem `Sum of Digits` with starter templates, visible and hidden tests; draft problem `Reverse a String`; and published assignment `Loops and Number Basics` (deadline 2027-01-15) targeted to the whole active lab. Existing account passwords are preserved.
+- Teacher lab scope is always derived from the active `TeacherLabAssignment`, never from a client-supplied `labId`. Cross-lab resources return 404 and a teacher without an active lab receives `403 NO_ACTIVE_LAB`; unit and integration tests cover cross-lab denial and lab-scope resolution.
+- Assignment and problem lifecycle rules are enforced server-side: publication requires at least one question, a future deadline, starter templates, visible and hidden tests, and valid limits; published/archived assignments, published/archived problems, and problems used in published assignments are locked for teachers; super-admin overrides require a recorded reason and create audit entries (`ASSIGNMENT_OVERRIDE_UPDATED`, `PROBLEM_OVERRIDE_UPDATED`, question/test-case override actions). Reordering questions and test cases validates that every existing ID is supplied exactly once.
+- Student assignment APIs list only published assignments in labs with active enrollment and matching batch targeting (or whole-lab targeting), never expose draft or untargeted assignments, filter hidden test cases at the query level, and expose only a hidden-test count.
+- Phase 3 submission review and grading screens remain explicitly unavailable placeholders (`available: false`) until Phases 4–5; no submission or evaluation statistics are fabricated.
+- HTTP smoke test (`npm run smoke`) passes 33 checks against the production server, adding Phase 3 admin assignment/problem pages and live APIs, teacher dashboard/lab/students/assignments/question bank/submissions pages, teacher problem and assignment creation/publish plus lock and override guards, audited super-admin overrides, and student assignment visibility with hidden-test filtering. Throwaway Phase 3 assignments, problems, and audit rows are removed in cleanup.
+- Local services used for verification: embedded PostgreSQL 17.12 (port 5433) and Redis 3.0.504 because Docker/WSL was unavailable in the local environment. Docker image/Compose execution for the Phase 3 migration and stack remains pending and must be checked on a Docker-capable host. CI uses PostgreSQL 17 and Redis 7 services.
 
 ## Phase 4 — Student Experience, Monaco Workspace, and Judge0
 

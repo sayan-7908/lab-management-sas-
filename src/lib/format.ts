@@ -93,6 +93,36 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   ANNOUNCEMENT_DELETED: "Announcement deleted",
   SYSTEM_SETTINGS_UPDATED: "System settings updated",
   AUDIT_LOGS_EXPORTED: "Audit logs exported",
+  ASSIGNMENT_CREATED: "Assignment created",
+  ASSIGNMENT_UPDATED: "Assignment updated",
+  ASSIGNMENT_DELETED: "Assignment deleted",
+  ASSIGNMENT_PUBLISHED: "Assignment published",
+  ASSIGNMENT_ARCHIVED: "Assignment archived",
+  ASSIGNMENT_OVERRIDE_UPDATED: "Assignment updated by super-admin override",
+  ASSIGNMENT_OVERRIDE_UNPUBLISHED: "Assignment returned to draft by override",
+  ASSIGNMENT_QUESTION_ADDED: "Assignment question added",
+  ASSIGNMENT_QUESTION_UPDATED: "Assignment question updated",
+  ASSIGNMENT_QUESTION_REMOVED: "Assignment question removed",
+  ASSIGNMENT_QUESTIONS_REORDERED: "Assignment questions reordered",
+  ASSIGNMENT_QUESTION_OVERRIDE_ADDED: "Assignment question added by override",
+  ASSIGNMENT_QUESTION_OVERRIDE_UPDATED: "Assignment question updated by override",
+  ASSIGNMENT_QUESTION_OVERRIDE_REMOVED: "Assignment question removed by override",
+  ASSIGNMENT_QUESTIONS_OVERRIDE_REORDERED: "Assignment questions reordered by override",
+  PROBLEM_CREATED: "Problem created",
+  PROBLEM_UPDATED: "Problem updated",
+  PROBLEM_DELETED: "Problem deleted",
+  PROBLEM_PUBLISHED: "Problem published",
+  PROBLEM_ARCHIVED: "Problem archived",
+  PROBLEM_OVERRIDE_UPDATED: "Problem updated by super-admin override",
+  PROBLEM_OVERRIDE_STATUS_CHANGED: "Problem status changed by override",
+  TEST_CASE_CREATED: "Test case created",
+  TEST_CASE_UPDATED: "Test case updated",
+  TEST_CASE_DELETED: "Test case deleted",
+  TEST_CASES_REORDERED: "Test cases reordered",
+  TEST_CASE_OVERRIDE_CREATED: "Test case created by override",
+  TEST_CASE_OVERRIDE_UPDATED: "Test case updated by override",
+  TEST_CASE_OVERRIDE_DELETED: "Test case deleted by override",
+  TEST_CASES_OVERRIDE_REORDERED: "Test cases reordered by override",
 };
 
 export function formatAuditAction(action: string): string {
@@ -140,6 +170,28 @@ const PRIORITY_LABELS: Record<string, string> = {
 
 export function formatAnnouncementPriority(priority: string): string {
   return PRIORITY_LABELS[priority] ?? priority;
+}
+
+const DIFFICULTY_LABELS: Record<string, string> = {
+  EASY: "Easy",
+  MEDIUM: "Medium",
+  HARD: "Hard",
+};
+
+export function formatDifficulty(difficulty: string): string {
+  return DIFFICULTY_LABELS[difficulty] ?? difficulty;
+}
+
+const LANGUAGE_LABELS: Record<string, string> = {
+  PYTHON: "Python",
+  C: "C",
+  CPP: "C++",
+  JAVA: "Java",
+  JAVASCRIPT: "JavaScript",
+};
+
+export function formatLanguage(language: string): string {
+  return LANGUAGE_LABELS[language] ?? language;
 }
 
 export function getInitials(name: string): string {

@@ -1,6 +1,6 @@
 # College Code Hub — Architecture Proposal
 
-> Status: **approved (Phase 0 complete)**. Phases 1–2 are implemented and verified; Phases 3–7 have not started. See `docs/roadmap.md` for phase gates and verification notes.
+> Status: **approved (Phase 0 complete)**. Phases 1–3 are implemented and verified; Phases 4–7 have not started. See `docs/roadmap.md` for phase gates and verification notes.
 
 ## 1. Executive Summary
 
@@ -206,6 +206,15 @@ Every assignment has:
 - Optional batch targeting through `AssignmentBatch`.
 
 Teachers can manage assignments for their own lab only. Super admins can manage any lab and can override/extend assignments. All overrides are audited.
+
+Phase 3 implementation details:
+
+- Service modules live under `src/server/services/teaching/` (`shared.ts` for scope resolution, audit logging, readiness/locks, and overrides; `problems.ts`; `assignments.ts`; `workspace.ts`) plus `src/server/services/student/assignments.ts`.
+- Teacher mutations never accept a client-supplied `labId`; the owning lab is resolved from the active `TeacherLabAssignment`. Cross-lab resources return `404`, and teachers without an active lab receive `403 NO_ACTIVE_LAB`.
+- Assignment and problem publication require readiness checks (assignment question present, future deadline, starter template, visible and hidden tests, valid execution limits). Once published, assignments are immutable to teachers; problems and test cases are immutable once the problem is published/archived or used in a published assignment; archived content is read-only. Draft assignment and draft unused problem deletion is allowed; otherwise archive is used.
+- Super-admin overrides of locked content require a recorded `overrideReason` and write audit entries such as `ASSIGNMENT_OVERRIDE_UPDATED`, `PROBLEM_OVERRIDE_UPDATED`, and question/test-case override actions. Teacher requests carrying an override reason are rejected.
+- Student assignment endpoints restrict results to published assignments in labs with active enrollment and matching batch targeting (empty targeting means the whole lab). Hidden test cases are filtered at the query level and only a hidden-test count is exposed.
+- Phase 3 pages for submissions and grading explicitly report those workflows as unavailable until Phases 4–5; no synthetic counts are displayed.
 
 ---
 
@@ -539,7 +548,7 @@ The reference images are treated as inspiration only. The visual identity, layou
 - Geist or Inter for UI; a monospace font for code.
 - Role-specific sidebars:
   - **Student:** Dashboard, Problems, Assignments, Labs, Leaderboard, Submissions, Profile.
-  - **Teacher:** Dashboard, My Lab, Students, Assignments, Submissions, Leaderboard, Profile.
+  - **Teacher:** Dashboard, My Lab, Students, Assignments, Question Bank, Submissions, Profile (Leaderboard in Phase 6).
   - **Super Admin:** Dashboard, Students, Teachers, Departments, Labs, Assignments, Problem Bank, Analytics, Announcements, Audit Logs, Settings.
 - Top bar with global search, notifications, theme toggle, and account menu.
 - Student problem workspace:
@@ -627,5 +636,5 @@ These defaults were approved with the architecture and remain in effect unless e
 
 Architecture, database design, and phase plan were approved on 2026-12-19 with the instruction to proceed with **Phase 1 only** using Docker Compose.
 
-- Phases 1–2 are implemented and verified (see `docs/roadmap.md`).
-- Phase 3 has not started and requires explicit continuation approval.
+- Phases 1–3 are implemented and verified (see `docs/roadmap.md`).
+- Phase 4 has not started and requires explicit continuation approval.

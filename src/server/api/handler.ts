@@ -168,6 +168,19 @@ export async function readJsonBody(request: Request): Promise<unknown> {
   }
 }
 
+/** Reads an optional JSON body; returns undefined for an empty request body. */
+export async function readOptionalJsonBody(
+  request: Request,
+): Promise<unknown | undefined> {
+  const text = await request.text();
+  if (text.trim().length === 0) return undefined;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new BadRequestError("Request body must be valid JSON.");
+  }
+}
+
 export function parseJsonBody<T>(
   schema: { safeParse: (input: unknown) => { success: true; data: T } | { success: false; error: ZodError } },
   body: unknown,
