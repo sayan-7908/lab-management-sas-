@@ -2,7 +2,7 @@
 
 A lab-centric coding and laboratory management platform for colleges, built with Next.js App Router, TypeScript, PostgreSQL, Prisma, Redis, Auth.js, and Argon2id.
 
-**Current status:** Phase 1 (Foundation, Database, Authentication, RBAC, Layouts), Phase 2 (Super Admin Organization and Lab Management), Phase 3 (Teacher Dashboard, Assignments, and Question Authoring), and Phase 4 (Student Coding Workspace and Submission Engine) are implemented and verified locally; Phase 4 awaits approval and real Docker/Judge0 execution validation on a Docker-capable host. Phase 5 has not started. See [`docs/roadmap.md`](docs/roadmap.md) for the phase plan.
+**Current status:** Phase 1 (Foundation, Database, Authentication, RBAC, Layouts), Phase 2 (Super Admin Organization and Lab Management), Phase 3 (Teacher Dashboard, Assignments, and Question Authoring), and Phase 4 (Student Coding Workspace and Submission Engine) are implemented and verified locally; Phase 4 is accepted, while live Docker/Compose startup and Judge0 CE execution validation remain pending on a Docker-capable host (see [`docs/docker-verification.md`](docs/docker-verification.md)). Phase 5 has not started. See [`docs/roadmap.md`](docs/roadmap.md) for the phase plan.
 
 ## Phase 1 overview
 
@@ -224,6 +224,8 @@ The `migrate` service uses the builder image (with Prisma CLI and seed tooling);
 
 > Note: Docker execution could not be performed in the local development environment used to build Phases 1–4 because Docker Desktop/WSL and the Docker CLI were unavailable. Compose files and Dockerfiles were YAML/syntax-checked and cross-checked against upstream Judge0 CE `v1.13.1` source, and standalone output was smoke-tested outside the repo, but Docker image builds, Compose stack startup (including the Phase 4 worker and Judge0 CE services), container health checks, and real Judge0 execution for every supported language still need to be run once on a Docker-capable Linux host. The default local Redis listener (port 6379) is 3.0.504, below BullMQ's Redis 5+ requirement, so the default test and smoke paths use injected fakes and the `503 SUBMISSION_QUEUE_UNAVAILABLE` fallback. A temporary Redis 7.4.11 instance (port 6380) was used separately with `LIVE_BULLMQ_REDIS_URL`/`REDIS_URL` to verify real BullMQ deduplication, retries/backoff, the actual worker entrypoint, and the HTTP Judge0 contract against a local mock server (full integration suite: 21 files / 91 tests); that verifies Redis/BullMQ only, not Judge0 CE. Note also that Judge0 CE 1.13.1 reports cgroup OOM kills as Runtime Error (status 12) with no distinct memory-exceeded status.
 
+See [`docs/docker-verification.md`](docs/docker-verification.md) for the step-by-step deployment and verification runbook. It is prepared but not yet executed: Docker image builds, Compose startup/health, and live Judge0 CE checks remain pending on a Docker-capable Linux host.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on pushes to `main` and pull requests with PostgreSQL 17 and Redis 7 service containers. It runs `npm ci`, Prisma validate/generate, `prisma migrate deploy` + seed, lint, typecheck, unit and integration tests, production build, and finally resets/reseeds the test database and runs the smoke test against the production server.
@@ -245,3 +247,4 @@ The `migrate` service uses the builder image (with Prisma CLI and seed tooling);
 - [`docs/architecture.md`](docs/architecture.md) — approved architecture and RBAC/deployment decisions
 - [`docs/database.md`](docs/database.md) — schema design and implementation status through Phase 4
 - [`docs/roadmap.md`](docs/roadmap.md) — phase plan; Phase 1–4 verification summaries and Phase 5 gate
+- [`docs/docker-verification.md`](docs/docker-verification.md) — Docker/Compose and live Judge0 CE deployment verification runbook (prepared; not yet executed)

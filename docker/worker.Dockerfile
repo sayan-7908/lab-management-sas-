@@ -35,4 +35,7 @@ RUN groupadd --system --gid 1001 nodejs \
 
 USER worker
 
-CMD ["npx", "tsx", "src/worker/index.ts"]
+# Worker image entrypoint. Invoke the installed tsx CLI directly with Node
+# instead of through npx so the non-root system user does not need a writable
+# npm cache or home directory.
+CMD ["node", "node_modules/tsx/dist/cli.mjs", "src/worker/index.ts"]

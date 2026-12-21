@@ -1,6 +1,6 @@
 # College Code Hub — Architecture Proposal
 
-> Status: **approved (Phase 0 complete)**. Phases 1–4 are implemented (Phase 4 verified locally and awaiting approval/live Docker-Judge0 validation); Phases 5–7 have not started. See `docs/roadmap.md` for phase gates and verification notes.
+> Status: **approved (Phase 0 complete)**. Phases 1–4 are implemented (Phase 4 accepted and verified locally; live Docker/Judge0 CE validation is pending on a Docker-capable host); Phases 5–7 have not started. See `docs/roadmap.md` for phase gates and verification notes, and [`docs/docker-verification.md`](docker-verification.md) for the prepared (not yet executed) deployment verification runbook.
 
 ## 1. Executive Summary
 
@@ -59,7 +59,7 @@ Judge0 requires a Docker-capable host. The recommended production target is a si
 - Judge0 CE services (`server`, `worker`, its database, and its Redis)
 - Caddy or Nginx for TLS and reverse proxying
 
-The deployment target is confirmed as **Docker Compose on a single Linux/Docker host**. `docker-compose.yml` provides `web`, `worker`, `postgres`, `redis`, a one-shot `migrate` service, and the isolated Judge0 CE tier (`judge0-server`, `judge0-worker`, `judge0-db`, `judge0-redis`); `docker-compose.dev.yml` provides PostgreSQL and Redis development services. Only `web` is published to the host; the worker and Judge0 CE are internal-only. The web app must **not** be deployed to a Vercel-only environment unless Judge0 is hosted separately on a Docker-capable server.
+The deployment target is confirmed as **Docker Compose on a single Linux/Docker host**. `docker-compose.yml` provides `web`, `worker`, `postgres`, `redis`, a one-shot `migrate` service, and the isolated Judge0 CE tier (`judge0-server`, `judge0-worker`, `judge0-db`, `judge0-redis`); `docker-compose.dev.yml` provides PostgreSQL and Redis development services. Only `web` is published to the host; the worker and Judge0 CE are internal-only. The web app must **not** be deployed to a Vercel-only environment unless Judge0 is hosted separately on a Docker-capable server. [`docs/docker-verification.md`](docker-verification.md) contains the step-by-step deployment and verification runbook (prepared; not yet executed).
 
 ---
 

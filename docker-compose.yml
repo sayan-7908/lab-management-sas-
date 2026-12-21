@@ -11,7 +11,11 @@
 # the web and worker containers start. PostgreSQL, Redis, Judge0 CE, and the
 # submission worker are not published to the host. Judge0 CE runs in its own
 # database/Redis pair and requires privileged containers for its isolate
-# sandbox; it is only reachable from the application network.
+# sandbox; it is only reachable from the worker over an internal-only network.
+# Application services use the `app` network; only `worker` is attached to both
+# `app` and the internal `judge0` network.
+# Deployment and verification runbook: docs/docker-verification.md (prepared;
+# Docker/Compose and live Judge0 checks have not yet been executed).
 
 name: college-code-hub
 
@@ -23,6 +27,7 @@ services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
+    networks: [app]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
@@ -43,6 +48,7 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    networks: [app]
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis_data:/data
@@ -60,6 +66,7 @@ services:
       target: builder
     command: ["npx", "prisma", "migrate", "deploy"]
     restart: "no"
+    networks: [app]
     environment:
       DATABASE_URL: *database-url
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@collegecodehub.local}
@@ -76,6 +83,7 @@ services:
   judge0-db:
     image: postgres:17-alpine
     restart: unless-stopped
+    networks: [judge0]
     environment:
       POSTGRES_DB: ${JUDGE0_POSTGRES_DB:-judge0}
       POSTGRES_USER: ${JUDGE0_POSTGRES_USER:-judge0}
@@ -96,6 +104,7 @@ services:
   judge0-redis:
     image: redis:7-alpine
     restart: unless-stopped
+    networks: [judge0]
     command:
       [
         "sh",
@@ -119,6 +128,7 @@ services:
     image: judge0/judge0:1.13.1
     restart: unless-stopped
     privileged: true
+    networks: [judge0]
     environment:
       RAILS_ENV: production
       JUDGE0_TELEMETRY_ENABLE: "false"
@@ -138,6 +148,7 @@ services:
       MAX_MEMORY_LIMIT: "1048576"
       MAX_QUEUE_SIZE: "100"
       ENABLE_NETWORK: "false"
+      ALLOW_ENABLE_NETWORK: "false"
       ENABLE_CALLBACKS: "false"
       ENABLE_BATCHED_SUBMISSIONS: "true"
     depends_on:
@@ -151,6 +162,7 @@ services:
     command: ["./scripts/workers"]
     restart: unless-stopped
     privileged: true
+    networks: [judge0]
     environment:
       RAILS_ENV: production
       JUDGE0_TELEMETRY_ENABLE: "false"
@@ -169,6 +181,7 @@ services:
       COUNT: ${JUDGE0_WORKER_COUNT:-2}
       INTERVAL: "0.1"
       ENABLE_NETWORK: "false"
+      ALLOW_ENABLE_NETWORK: "false"
     depends_on:
       judge0-db:
         condition: service_healthy
@@ -183,6 +196,7 @@ services:
       context: .
       dockerfile: docker/worker.Dockerfile
     restart: unless-stopped
+    networks: [app, judge0]
     environment:
       NODE_ENV: production
       DATABASE_URL: *database-url
@@ -224,6 +238,7 @@ services:
       dockerfile: docker/web.Dockerfile
       target: runner
     restart: unless-stopped
+    networks: [app]
     ports:
       - "${APP_PORT:-3000}:3000"
     environment:
@@ -269,3 +284,10 @@ volumes:
   postgres_data:
   redis_data:
   judge0_postgres_data:
+
+networks:
+  app:
+  judge0:
+    # Internal bridge: no host port publishing and no outbound internet route.
+    # Only the submission worker is dual-homed (app + judge0).
+    internal: true
