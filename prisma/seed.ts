@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { PrismaClient } from "@prisma/client";
 import { z } from "zod";
+import { getDefaultStarterCode } from "../src/lib/languages";
 import { emailSchema, passwordSchema } from "../src/lib/validations/auth";
 import { hashPassword } from "../src/server/auth/password";
 
@@ -554,6 +555,19 @@ async function main(): Promise<void> {
         "#include <iostream>\nusing namespace std;\n\nint main() {\n    // Write your solution here\n    return 0;\n}\n",
     },
   });
+  for (const language of ["C", "JAVA", "JAVASCRIPT"] as const) {
+    const starterCode = getDefaultStarterCode(language);
+    await prisma.problemTemplate.upsert({
+      where: {
+        problemId_language: {
+          problemId: publishedProblem.id,
+          language,
+        },
+      },
+      update: { starterCode },
+      create: { problemId: publishedProblem.id, language, starterCode },
+    });
+  }
 
   const publishedProblemCases = [
     {
@@ -680,7 +694,7 @@ async function main(): Promise<void> {
     description:
       "Practice digit manipulation and basic control flow with one coding problem.",
     instructions:
-      "Submit a solution in any supported language. Sample tests are visible; hidden tests are evaluated automatically in later phases.",
+      "Submit a solution in any supported language. Sample tests are visible; hidden tests are evaluated automatically after submission.",
     startAt: new Date("2026-12-01T00:00:00.000Z"),
     dueAt: new Date("2027-01-15T18:30:00.000Z"),
     status: "PUBLISHED" as const,
@@ -765,7 +779,7 @@ async function main(): Promise<void> {
   console.log(`  Super admin     : ${admin.email} (password from SEED_ADMIN_PASSWORD)`);
   console.log(`  Demo teacher    : ${DEMO_TEACHER_EMAIL} (password from SEED_DEMO_PASSWORD)`);
   console.log(`  Demo student    : ${DEMO_STUDENT_EMAIL} (password from SEED_DEMO_PASSWORD)`);
-  console.log("  Demo data       : 2 departments, 2 sessions, 2 labs (1 active, 1 draft), lab batch/enrollment/schedule, 1 announcement, 2 problems, 1 published assignment");
+  console.log("  Demo data       : 2 departments, 2 sessions, 2 labs (1 active, 1 draft), lab batch/enrollment/schedule, 1 announcement, 2 problems (5 language templates on the published problem), 1 published assignment");
   console.log("  Existing account passwords are preserved when the seed is re-run.");
 }
 

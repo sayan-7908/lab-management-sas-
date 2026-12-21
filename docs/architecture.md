@@ -1,6 +1,6 @@
 # College Code Hub — Architecture Proposal
 
-> Status: **approved (Phase 0 complete)**. Phases 1–3 are implemented and verified; Phases 4–7 have not started. See `docs/roadmap.md` for phase gates and verification notes.
+> Status: **approved (Phase 0 complete)**. Phases 1–4 are implemented (Phase 4 verified locally and awaiting approval/live Docker-Judge0 validation); Phases 5–7 have not started. See `docs/roadmap.md` for phase gates and verification notes.
 
 ## 1. Executive Summary
 
@@ -59,7 +59,7 @@ Judge0 requires a Docker-capable host. The recommended production target is a si
 - Judge0 CE services (`server`, `worker`, its database, and its Redis)
 - Caddy or Nginx for TLS and reverse proxying
 
-The deployment target is confirmed as **Docker Compose on a single Linux/Docker host**. Phase 1 provides the `web`, `postgres`, and one-shot `migrate` services in `docker-compose.yml` and PostgreSQL/Redis development services in `docker-compose.dev.yml`. The `worker` and Judge0 services arrive with Phase 4. The web app must **not** be deployed to a Vercel-only environment unless Judge0 is hosted separately on a Docker-capable server.
+The deployment target is confirmed as **Docker Compose on a single Linux/Docker host**. `docker-compose.yml` provides `web`, `worker`, `postgres`, `redis`, a one-shot `migrate` service, and the isolated Judge0 CE tier (`judge0-server`, `judge0-worker`, `judge0-db`, `judge0-redis`); `docker-compose.dev.yml` provides PostgreSQL and Redis development services. Only `web` is published to the host; the worker and Judge0 CE are internal-only. The web app must **not** be deployed to a Vercel-only environment unless Judge0 is hosted separately on a Docker-capable server.
 
 ---
 
@@ -155,16 +155,15 @@ flowchart TB
 4. Sensitive actions write an audit log.
 5. A typed success or error envelope is returned.
 
-**Code run/submission**
+**Code run/submission (implemented in Phase 4)**
 
-1. Student clicks Run or Submit.
-2. API checks access, assignment deadline, rate limit, and source size.
-3. API creates a `Submission` row with status `PENDING`.
-4. API enqueues a BullMQ job containing only the submission ID.
-5. Worker loads test cases server-side and calls Judge0.
-6. Worker stores `SubmissionResult` rows and the final verdict.
-7. Worker updates progress, grade, and leaderboard invalidation.
-8. Client polls the submission endpoint until it reaches a terminal state.
+1. Student clicks Run or Submit in the Monaco workspace.
+2. The API route wrapper checks session/role and same-origin + JSON; the submission service validates source/custom-input sizes, checks problem/assignment access and assignment windows, enforces per-user Run/Submit rate limits, and creates a `Submission` row with status `PENDING` (run-only for Run).
+3. The service enqueues a BullMQ job containing only the submission ID, with `jobId: submissionId` for deduplication; enqueue failure marks the row `SYSTEM_ERROR` and returns `503 SUBMISSION_QUEUE_UNAVAILABLE`.
+4. The separate worker claims the job idempotently (`PENDING → RUNNING` with `startedAt`), loads tests server-side, and calls Judge0 CE over the internal network with bounded execution/output limits.
+5. The worker stores redacted `SubmissionResult` rows, the final verdict, and metadata; it updates `StudentProgress` only for graded (non-run-only) submissions, keeping `SOLVED` once accepted.
+6. Transient failures retry with exponential backoff and reset state from `RUNNING` back to `PENDING`; stale `RUNNING` rows are swept to `SYSTEM_ERROR`.
+7. The client polls the student submission detail endpoint until a terminal status is reached.
 
 **Assignment reminder**
 
@@ -214,7 +213,18 @@ Phase 3 implementation details:
 - Assignment and problem publication require readiness checks (assignment question present, future deadline, starter template, visible and hidden tests, valid execution limits). Once published, assignments are immutable to teachers; problems and test cases are immutable once the problem is published/archived or used in a published assignment; archived content is read-only. Draft assignment and draft unused problem deletion is allowed; otherwise archive is used.
 - Super-admin overrides of locked content require a recorded `overrideReason` and write audit entries such as `ASSIGNMENT_OVERRIDE_UPDATED`, `PROBLEM_OVERRIDE_UPDATED`, and question/test-case override actions. Teacher requests carrying an override reason are rejected.
 - Student assignment endpoints restrict results to published assignments in labs with active enrollment and matching batch targeting (empty targeting means the whole lab). Hidden test cases are filtered at the query level and only a hidden-test count is exposed.
-- Phase 3 pages for submissions and grading explicitly report those workflows as unavailable until Phases 4–5; no synthetic counts are displayed.
+- Phase 3 pages for submissions and grading explicitly report those workflows as unavailable until Phases 4–5; no synthetic counts are displayed. Phase 4 preserves those teacher placeholders and adds the student workspace and submission engine.
+
+Phase 4 implementation details:
+
+- Student-facing pages and APIs live under `src/app/(student)/student/` and `src/app/api/v1/student/` (`dashboard`, `problems`, `problems/[slug]`, `assignments`, `assignments/[assignmentId]`, `labs`, `submissions`, `submissions/[id]`, plus `/api/v1/student/run` and `/api/v1/student/submissions`). All data is queried from PostgreSQL and scoped to the authenticated student's active lab enrollments and batch-targeted published assignments.
+- Student services are split across `src/server/services/student/access.ts` (problem/assignment/submission authorization), `workspace.ts` (dashboard, problem list/detail, labs, assignments), and `submissions.ts` (run/submit creation, listing, detail, redaction, rate limits). Routes use the shared `src/server/api/student-route.ts` guard (session + role + CSRF/JSON) and never call Judge0 or execute code.
+- Problem and workspace queries filter hidden tests at the Prisma query level and expose only `hiddenTestCount`. Hidden `SubmissionResult` rows never store stdout/stderr; student submission DTOs expose hidden results only as order, verdict, execution time, and memory. `SYSTEM_ERROR` hides internal details. Students can access only their own submissions.
+- The submission queue is `src/server/queue/submissions.ts` (BullMQ, payload `{ submissionId }`, `jobId = submissionId`, retries/backoff, enqueue timeout) using the existing Redis/BullMQ infrastructure. The standalone worker (`src/worker/index.ts`, `src/worker/jobs/judge-submission.ts`) claims jobs with a conditional `PENDING → RUNNING` update, executes via `src/server/judge0/client.ts`, persists results and `StudentProgress`, retries transient errors, and periodically reaps stale `RUNNING` submissions.
+- Run executes visible sample tests or one custom input and never creates/updates progress; Submit executes all visible and hidden tests and only `ACCEPTED` counts as solved in `StudentProgress`.
+- Monaco Editor (`@monaco-editor/react`) powers `src/components/student/workspace.tsx` with per-language starter templates (`src/lib/languages.ts` for Python, C, C++, Java, JavaScript), server-side language IDs, polling, and responsive Problem/Code/Results tabs. On desktop the problem and editor panels are resizable via a pointer-draggable, keyboard-accessible ARIA separator (30%–70%, 5% arrow steps, Home/End bounds, double-click reset) implemented with `src/lib/workspace-split.ts`; mobile keeps the tabbed layout.
+- The Phase 4 migration adds `SubmissionStatus`, `Submission` (`startedAt`, metrics, run-only custom input), `SubmissionResult`, and `StudentProgress` with SQL check constraints and indexes. Hidden-test protection, rate limits, size limits, idempotent claiming, retry reset, and stale-job recovery are covered by unit/integration tests.
+- Docker Compose adds a non-root worker image (`docker/worker.Dockerfile`) and internal-only Judge0 CE 1.13.1 services with a dedicated PostgreSQL database, password-protected Redis, `X-Auth-Token` authentication, telemetry disabled, and Judge0 max limits aligned with the application's validation bounds (`MAX_CPU_TIME_LIMIT=30`, `MAX_WALL_TIME_LIMIT=60`, `MAX_MEMORY_LIMIT=1048576`). Docker/Judge0 execution could not be run in the local verification environment; see `docs/roadmap.md`.
 
 ---
 
@@ -333,8 +343,7 @@ college-code-hub/
 │  ├─ web.Dockerfile
 │  ├─ postgres/
 │  │  └─ init/01-create-test-database.sql
-│  ├─ worker.Dockerfile        # Phase 4+
-│  └─ judge0/                  # Phase 4+
+│  ├─ worker.Dockerfile        # BullMQ judge worker (non-root, no public ports)
 ├─ docker-compose.yml
 ├─ docker-compose.dev.yml
 ├─ .env.example
@@ -487,6 +496,22 @@ Additional controls:
 
 `PENDING`, `RUNNING`, `ACCEPTED`, `WRONG_ANSWER`, `TIME_LIMIT_EXCEEDED`, `MEMORY_LIMIT_EXCEEDED`, `COMPILATION_ERROR`, `RUNTIME_ERROR`, `SYSTEM_ERROR`.
 
+### Phase 4 implementation status
+
+Implemented:
+
+- Judge0 CE client (`src/server/judge0/`) with `X-Auth-Token` authentication, create/poll submission calls, base64=off responses, output truncation, configurable request timeout/poll limits, and Judge0 status → internal verdict mapping (including compile/runtime/time/memory failures and `SYSTEM_ERROR` for unexpected states or timeouts).
+- Per-submission Judge0 payload sets CPU time limit, wall time limit, memory limit, process/thread cap, file-size cap, network disabled, and stdout/stderr limits; language IDs are server-side env values (`JUDGE0_LANGUAGE_ID_*`) for Python, C, C++, Java, and JavaScript.
+- Worker (`src/worker/jobs/judge-submission.ts`) loads visible tests for Run (or custom input) and all visible+hidden tests for Submit, validates output comparison, and stores redacted hidden results.
+- Queue reliability: `jobId = submissionId`, conditional `PENDING → RUNNING` claim with `startedAt`, retry reset of state/results when BullMQ retries transient failures, exponential backoff, and stale `RUNNING` sweep to `SYSTEM_ERROR`. Queue-unavailable handling returns `503 SUBMISSION_QUEUE_UNAVAILABLE` after marking the submission `SYSTEM_ERROR`.
+- Security/reliability tests: hidden-test redaction in workspace/submission DTOs, IDOR/ownership checks, assignment-window denial, CSRF/content-type checks, source/custom-input limits, rate-limit 429 `Retry-After`, worker idempotency/progress semantics, and stuck-job recovery.
+
+Pending external verification:
+
+- Real Judge0 CE execution for all five languages, isolate sandbox/network/resource-limit behavior, and Compose image/service startup on a Docker-capable host remain unverified (`SMOKE_LIVE_EXECUTION=true` exercises live Runs once available).
+- Local verification used injected queue/Judge0 fakes for the default suite and the `503 SUBMISSION_QUEUE_UNAVAILABLE` smoke path because Docker/WSL was unavailable and the default local Redis was 3.0.504. The real Redis/BullMQ path (deduplication, Worker retries/backoff, the actual worker entrypoint, and the `HttpJudge0Client` HTTP contract with `X-Auth-Token`, payload limits, Run/Submit persistence, and stale-row sweep) was verified separately against a temporary Redis 7.4.11 with a mock HTTP Judge0 contract server; that is not live Judge0 CE evidence.
+- Known Judge0 CE 1.13.1 behavior: status 5 is only Time Limit Exceeded, and isolate cgroup OOM kills map to Runtime Error (status 12). There is no distinct memory-exceeded status, so real memory violations surface as `RUNTIME_ERROR`; internal `MEMORY_LIMIT_EXCEEDED` mapping remains defensive. The client clamps memory to Judge0's 2048 KB minimum, and Compose sets Judge0 max limits to match application bounds.
+
 ### Reliability
 
 - BullMQ job contains only the submission ID, not source code or hidden tests.
@@ -636,5 +661,5 @@ These defaults were approved with the architecture and remain in effect unless e
 
 Architecture, database design, and phase plan were approved on 2026-12-19 with the instruction to proceed with **Phase 1 only** using Docker Compose.
 
-- Phases 1–3 are implemented and verified (see `docs/roadmap.md`).
-- Phase 4 has not started and requires explicit continuation approval.
+- Phases 1–4 are implemented (Phase 4 verified locally; live Docker/Judge0 validation pending) and documented in `docs/roadmap.md`.
+- Phase 5 has not started and requires explicit continuation approval.

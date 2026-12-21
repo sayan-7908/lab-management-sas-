@@ -165,7 +165,7 @@ describe("database seed", () => {
       labSchedules: 1,
       announcements: 1,
       problems: 2,
-      problemTemplates: 3,
+      problemTemplates: 6,
       testCases: 4,
       assignmentRecords: 1,
       assignmentBatches: 1,

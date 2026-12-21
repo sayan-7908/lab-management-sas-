@@ -58,11 +58,11 @@ export const ROLE_NAV: Record<AppRole, NavItem[]> = {
   ],
   STUDENT: [
     { label: "Dashboard", href: "/student/dashboard", icon: LayoutDashboard },
-    { label: "Problems", icon: Code2, phase: "Phase 4" },
-    { label: "Assignments", icon: ClipboardList, phase: "Phase 4" },
-    { label: "Labs", icon: FlaskConical, phase: "Phase 4" },
+    { label: "Problems", href: "/student/problems", icon: Code2 },
+    { label: "Assignments", href: "/student/assignments", icon: ClipboardList },
+    { label: "Labs", href: "/student/labs", icon: FlaskConical },
     { label: "Leaderboard", icon: Trophy, phase: "Phase 6" },
-    { label: "Submissions", icon: SquareTerminal, phase: "Phase 4" },
+    { label: "Submissions", href: "/student/submissions", icon: SquareTerminal },
     { label: "Profile", href: "/student/profile", icon: UserRound },
   ],
 };

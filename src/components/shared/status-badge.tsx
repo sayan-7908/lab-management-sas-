@@ -20,6 +20,20 @@ const STATUS_STYLES: Record<
   COMPLETED: { label: "Completed", variant: "info" },
   BATCH: { label: "Batch", variant: "info" },
   MANUAL: { label: "Manual", variant: "muted" },
+  PENDING: { label: "Pending", variant: "warning" },
+  RUNNING: { label: "Running", variant: "info" },
+  ACCEPTED: { label: "Accepted", variant: "success" },
+  WRONG_ANSWER: { label: "Wrong answer", variant: "destructive" },
+  TIME_LIMIT_EXCEEDED: { label: "Time limit exceeded", variant: "destructive" },
+  MEMORY_LIMIT_EXCEEDED: {
+    label: "Memory limit exceeded",
+    variant: "destructive",
+  },
+  COMPILATION_ERROR: { label: "Compilation error", variant: "destructive" },
+  RUNTIME_ERROR: { label: "Runtime error", variant: "destructive" },
+  SYSTEM_ERROR: { label: "System error", variant: "warning" },
+  SOLVED: { label: "Solved", variant: "success" },
+  ATTEMPTED: { label: "Attempted", variant: "warning" },
 };
 
 export function StatusBadge({ status }: { status: string }) {

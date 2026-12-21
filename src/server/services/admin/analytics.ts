@@ -286,7 +286,7 @@ export async function getAdminAnalytics(): Promise<AdminAnalyticsData> {
     submissions: {
       available: false,
       total: null,
-      note: "Submission analytics will appear once the submission pipeline ships in Phase 4.",
+      note: "Submission analytics will appear with the analytics phase; no synthetic totals are shown.",
     },
   };
 }

@@ -272,7 +272,7 @@ export default async function AdminStudentDetailPage({
               <EmptyState
                 icon={CalendarClock}
                 title="Not available yet"
-                description="Coding performance analytics require the submission pipeline planned for Phase 4."
+                description="Coding performance analytics will appear with the analytics phase. No synthetic submission data is shown."
                 className="py-6"
               />
             </CardContent>

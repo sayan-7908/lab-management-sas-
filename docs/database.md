@@ -1,6 +1,6 @@
 # College Code Hub — Database Design
 
-> Status: **Phase 3 subset implemented** in `prisma/schema.prisma` through migrations `prisma/migrations/20261219084629_init_phase1`, `prisma/migrations/20261219102838_phase2_lab_management`, and `prisma/migrations/20261219110432_phase3_assignments_and_problems`. The live schema covers the Phase 1 models (`User`, `Student`, `Teacher`, `Department`, `AcademicSession`, `Semester`, `Batch`, `Course`, `Lab`, `TeacherLabAssignment`, `AuditLog`, `SystemSetting`), the Phase 2 models (`LabBatch`, `LabEnrollment`, `LabSchedule`, `Announcement`), and the Phase 3 models (`Assignment`, `AssignmentBatch`, `AssignmentQuestion`, `Problem`, `ProblemTemplate`, `TestCase`) with their enums (`Difficulty`, `Language`, `ProblemStatus`, `ProblemVisibility`, `AssignmentStatus`). The remaining models and enums in this document are the approved design for Phases 4–6 and will be added through committed migrations when those phases begin.
+> Status: **Phase 4 subset implemented** in `prisma/schema.prisma` through migrations `prisma/migrations/20261219084629_init_phase1`, `prisma/migrations/20261219102838_phase2_lab_management`, `prisma/migrations/20261219110432_phase3_assignments_and_problems`, and `prisma/migrations/20261220120000_phase4_submissions_and_progress`. The live schema covers the Phase 1 models (`User`, `Student`, `Teacher`, `Department`, `AcademicSession`, `Semester`, `Batch`, `Course`, `Lab`, `TeacherLabAssignment`, `AuditLog`, `SystemSetting`), the Phase 2 models (`LabBatch`, `LabEnrollment`, `LabSchedule`, `Announcement`), the Phase 3 models (`Assignment`, `AssignmentBatch`, `AssignmentQuestion`, `Problem`, `ProblemTemplate`, `TestCase`), and the Phase 4 models (`Submission`, `SubmissionResult`, `StudentProgress`) with their enums (`Difficulty`, `Language`, `ProblemStatus`, `ProblemVisibility`, `AssignmentStatus`, `SubmissionStatus`). The remaining models and enums in this document are the approved design for Phases 5–6 and will be added through committed migrations when those phases begin.
 
 ## 1. Conventions
 
@@ -477,10 +477,11 @@ Hidden test case content is never included in student-facing DTOs.
 | stderr | text? | sanitized before student display |
 | executionTimeMs | int? | optional |
 | memoryKb | int? | optional |
-| passedTests | int? | optional |
-| totalTests | int? | optional |
+| passedTests | int? | optional, >= 0 and <= totalTests |
+| totalTests | int? | optional, >= 0 |
 | submittedAt | datetime | default now |
-| completedAt | datetime? | optional |
+| startedAt | datetime? | set when worker claims `PENDING → RUNNING`; >= submittedAt |
+| completedAt | datetime? | >= coalesce(startedAt, submittedAt) |
 
 Indexes: `(studentId, submittedAt)`, `(problemId, status)`, `(assignmentQuestionId)`, `(labId, submittedAt)`, `status`.
 
@@ -502,9 +503,9 @@ Run-only submissions are excluded from progress, grades, and leaderboards.
 | stderr | text? | internal; redacted for hidden tests |
 | createdAt | datetime | default now |
 
-Index: `submissionId`.
+Indexes: `submissionId`. Unique: `(submissionId, order)`.
 
-For student responses, hidden result rows expose only order, verdict, time, and memory. Hidden input, expected output, stdout, and stderr are omitted.
+For student responses, hidden result rows expose only order, verdict, time, and memory. Hidden input, expected output, stdout, and stderr are omitted; hidden `SubmissionResult` rows are stored with `stdout` and `stderr` null.
 
 #### StudentProgress
 
@@ -691,11 +692,21 @@ Implemented in the Phase 3 migration (`20261219110432_phase3_assignments_and_pro
 - Unique indexes prevent duplicate batch targets per assignment, duplicate problems per assignment, duplicate question order within an assignment, duplicate templates per problem/language, and duplicate test-case order within a problem.
 - `AssignmentBatch` controls targeted batches; no rows means the whole lab.
 - Service-level rules enforce publish readiness (at least one question, a future deadline, starter template, visible and hidden tests, and valid limits), teacher immutability for locked content, audited super-admin override reasons, and lab ownership for every teacher-managed resource.
-- Hidden tests are filtered server-side at query time before any student-facing serialization (implemented for student assignment APIs in Phase 3 and required for submission results in Phase 4).
+- Hidden tests are filtered server-side at query time before any student-facing serialization (implemented for student assignment/workspace APIs in Phases 3–4 and for hidden submission results in Phase 4).
+
+Implemented in the Phase 4 migration (`20261220120000_phase4_submissions_and_progress`):
+
+- `Submission_source_code_check` requires non-empty source code.
+- `Submission_custom_input_run_only_check` allows `customInput` only when `isRunOnly = true`.
+- `Submission_metrics_check` requires non-negative execution time, memory, passed/total tests, and `passedTests <= totalTests`.
+- `Submission_timeline_check` enforces `startedAt >= submittedAt` and `completedAt >= coalesce(startedAt, submittedAt)`.
+- `SubmissionResult_order_check` requires order ≥ 1, `SubmissionResult_metrics_check` requires non-negative metrics, and `SubmissionResult_submissionId_order_key` makes result order unique per submission.
+- `StudentProgress_studentId_problemId_key` is unique per student/problem; `StudentProgress_status_check` restricts status to `ATTEMPTED` or `SOLVED`; `StudentProgress_attempts_check` requires `0 <= acceptedCount <= attempts`; `StudentProgress_solved_check` requires `SOLVED` rows to have `acceptedCount > 0` and `firstSolvedAt` set.
+- `SubmissionResult` rows cascade-delete with their submission; submissions and progress reference students/problems with `Restrict` to preserve academic history. `bestSubmissionId` is `SetNull` on submission deletion.
+- Service/worker rules exclude run-only executions from progress, update `StudentProgress` only for graded submissions, preserve `SOLVED` after a later failure, and never store stdout/stderr for hidden test results.
 
 Remaining approved design (later phases):
 
-- `StudentProgress` is unique per student/problem.
 - `AssignmentGrade` is unique per assignment/student.
 - `QuestionGrade` is unique per grade/assignment question.
 - All foreign keys use `Restrict` by default where historical academic data must survive. Cascades are limited to genuinely owned transient data such as submission results.
@@ -709,10 +720,11 @@ Remaining approved design (later phases):
 - **Deleting a problem/question:** allowed only while unused and in draft; otherwise archive. Published assignment content is immutable except for audited super-admin override.
 - **Dropping an enrollment:** set status `DROPPED`; block new assignment submissions; retain historical submissions/grades.
 - **Grade adjustments:** never overwrite audit history. Each adjustment writes a `MarksAdjustment` row and an `AuditLog` row.
+- **Run/submit execution:** the web service creates `PENDING` submissions and enqueues only the submission ID; the worker claims `PENDING → RUNNING` with `startedAt`, stores results/verdict and `completedAt`, and updates `StudentProgress` only for graded submissions (Run-only rows are excluded). Hidden result rows store no stdout/stderr; stale `RUNNING` rows are marked `SYSTEM_ERROR`.
 
 ## 7. Seed Strategy
 
-### Implemented seed (Phases 1–3)
+### Implemented seed (Phases 1–4)
 
 `prisma/seed.ts` is idempotent, environment-driven, prints no passwords, and refuses to run when `NODE_ENV=production` unless `ALLOW_PRODUCTION_SEED=true`. It creates or updates:
 
@@ -721,10 +733,10 @@ Remaining approved design (later phases):
 - CSE and ECE departments, all 8 semesters, the active `2026-2027` and inactive `2025-2026` academic sessions, two batches, and two courses for Semester 3.
 - Active lab `LAB-PROG-1` with exactly one active `TeacherLabAssignment` for the demo teacher, plus draft lab `LAB-NET-1`.
 - A lab batch, an active student lab enrollment from that batch, a weekly lab schedule, and a global announcement.
-- Phase 3 coding content: published problem `Sum of Digits` (Python starter template plus visible and hidden tests), draft problem `Reverse a String`, and published whole-lab assignment `Loops and Number Basics` due 2027-01-15.
+- Phase 3/4 coding content: published problem `Sum of Digits` (Python, C, C++, Java, and JavaScript starter templates plus visible and hidden tests), draft problem `Reverse a String`, and published whole-lab assignment `Loops and Number Basics` due 2027-01-15.
 - Minimal college system settings (`college.name`, `college.timezone`, `college.academicSession`).
 
-Existing account passwords are preserved when the seed is re-run.
+No fake submissions or `StudentProgress` rows are seeded; those are created only by real runs/submissions through the worker. Existing account passwords are preserved when the seed is re-run.
 
 ### Later phases
 

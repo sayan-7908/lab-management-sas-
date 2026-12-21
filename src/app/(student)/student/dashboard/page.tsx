@@ -1,15 +1,25 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import {
+  Activity,
+  CalendarClock,
+  CircleCheck,
   ClipboardList,
   Code2,
+  Flame,
   FlaskConical,
   GraduationCap,
+  ListChecks,
+  SquareTerminal,
+  Target,
   UserRound,
 } from "lucide-react";
 import { DetailList } from "@/components/shared/detail-list";
 import { EmptyState } from "@/components/shared/empty-state";
 import { PageHeader } from "@/components/shared/page-header";
+import { StatCard } from "@/components/shared/stat-card";
+import { StatusBadge } from "@/components/shared/status-badge";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -18,9 +28,14 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { getFirstName } from "@/lib/format";
+import {
+  formatDateTime,
+  formatDifficulty,
+  formatLanguage,
+  getFirstName,
+} from "@/lib/format";
 import { requireRole } from "@/server/auth/session";
-import { getStudentDashboardData } from "@/server/services/dashboard";
+import { getStudentDashboardOverview } from "@/server/services/student/workspace";
 
 export const metadata: Metadata = {
   title: "Student dashboard",
@@ -28,19 +43,314 @@ export const metadata: Metadata = {
 
 export default async function StudentDashboardPage() {
   const user = await requireRole("STUDENT");
-  const data = await getStudentDashboardData(user.id);
+  const data = await getStudentDashboardOverview(user.id);
+
+  if (!data.profile) {
+    return (
+      <>
+        <PageHeader
+          title={`Welcome back, ${getFirstName(user.name)}`}
+          description="Your student workspace, academic record, and upcoming lab activity."
+        />
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <GraduationCap className="size-4 text-primary" />
+              Academic profile
+            </CardTitle>
+            <CardDescription>
+              Your current enrolment details from the college record.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <EmptyState
+              icon={GraduationCap}
+              title="Student profile not set up"
+              description="Your account is active, but no student record is linked to it yet. Contact your college administrator."
+            />
+          </CardContent>
+        </Card>
+      </>
+    );
+  }
+
+  const profile = data.profile;
 
   return (
     <>
       <PageHeader
         title={`Welcome back, ${getFirstName(user.name)}`}
-        description="Your student workspace, academic record, and upcoming lab activity."
+        description="Live overview of your practice progress, assignments, labs, and submissions."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button asChild size="sm" variant="outline">
+              <Link href="/student/problems">
+                <Code2 className="size-4" />
+                Problem bank
+              </Link>
+            </Button>
+            <Button asChild size="sm">
+              <Link href="/student/assignments">
+                <ClipboardList className="size-4" />
+                Assignments
+              </Link>
+            </Button>
+          </div>
+        }
       />
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
-          <CardHeader className="flex flex-row items-start justify-between gap-4">
-            <div className="space-y-1.5">
+      <div className="space-y-6">
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <StatCard
+            label="Solved problems"
+            value={data.stats.solvedProblems}
+            hint={`${data.problems.total} accessible problems`}
+            icon={CircleCheck}
+          />
+          <StatCard
+            label="Attempted problems"
+            value={data.stats.attemptedProblems}
+            hint={`${data.stats.solvedProblems} solved so far`}
+            icon={Target}
+          />
+          <StatCard
+            label="Submissions"
+            value={data.stats.totalSubmissions}
+            hint={`${data.stats.acceptedSubmissions} accepted · ${data.stats.acceptanceRate}% acceptance`}
+            icon={SquareTerminal}
+          />
+          <StatCard
+            label="Current streak"
+            value={`${data.stats.currentStreakDays}d`}
+            hint="Consecutive days with an accepted submission"
+            icon={Flame}
+          />
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-3">
+          <Card className="lg:col-span-2">
+            <CardHeader className="flex flex-row items-start justify-between gap-4">
+              <div className="space-y-1.5">
+                <CardTitle className="flex items-center gap-2">
+                  <CalendarClock className="size-4 text-primary" />
+                  Upcoming deadlines
+                </CardTitle>
+                <CardDescription>
+                  Published assignments for your lab and batch, ordered by
+                  deadline.
+                </CardDescription>
+              </div>
+              <Button asChild size="sm" variant="outline">
+                <Link href="/student/assignments">All assignments</Link>
+              </Button>
+            </CardHeader>
+            <CardContent>
+              {data.upcomingDeadlines.length === 0 ? (
+                <EmptyState
+                  icon={ClipboardList}
+                  title="No upcoming deadlines"
+                  description="When your teacher publishes an assignment targeted to your lab and batch, its deadline will appear here."
+                />
+              ) : (
+                <div className="divide-y rounded-lg border">
+                  {data.upcomingDeadlines.map((assignment) => (
+                    <div
+                      key={assignment.id}
+                      className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <Link
+                          href={`/student/assignments/${assignment.id}`}
+                          className="text-sm font-medium text-foreground hover:underline"
+                        >
+                          {assignment.title}
+                        </Link>
+                        <p className="text-xs text-muted-foreground">
+                          {assignment.solvedCount}/{assignment.questionCount}{" "}
+                          solved · {assignment.totalPoints} pts · Due{" "}
+                          {formatDateTime(assignment.dueAt)}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {assignment.isPastDue ? (
+                          <Badge variant="warning">Past due</Badge>
+                        ) : assignment.isOpen ? (
+                          <Badge variant="success">Open</Badge>
+                        ) : (
+                          <Badge variant="info">Upcoming</Badge>
+                        )}
+                        {assignment.allowLateSubmission && (
+                          <Badge variant="outline">Late allowed</Badge>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Target className="size-4 text-primary" />
+                Difficulty progress
+              </CardTitle>
+              <CardDescription>
+                Solved and attempted problems across the accessible problem
+                bank.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {data.difficultyProgress.map((entry) => {
+                const percent =
+                  entry.attempted > 0
+                    ? Math.round((entry.solved / entry.attempted) * 100)
+                    : 0;
+                return (
+                  <div key={entry.difficulty}>
+                    <div className="flex items-center justify-between text-xs">
+                      <StatusBadge status={entry.difficulty} />
+                      <span className="text-muted-foreground tabular-nums">
+                        {entry.solved} solved · {entry.attempted} attempted
+                      </span>
+                    </div>
+                    <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted">
+                      <div
+                        className="h-full rounded-full bg-primary"
+                        style={{ width: `${percent}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Card>
+            <CardHeader className="flex flex-row items-start justify-between gap-4">
+              <div className="space-y-1.5">
+                <CardTitle className="flex items-center gap-2">
+                  <Code2 className="size-4 text-primary" />
+                  Practice problems
+                </CardTitle>
+                <CardDescription>
+                  Problems available from the public bank and your published
+                  assignments.
+                </CardDescription>
+              </div>
+              <Button asChild size="sm" variant="outline">
+                <Link href="/student/problems">Browse all</Link>
+              </Button>
+            </CardHeader>
+            <CardContent>
+              {data.problems.items.length === 0 ? (
+                <EmptyState
+                  icon={Code2}
+                  title="No accessible problems yet"
+                  description="Published public problems and problems attached to your published assignments will appear here."
+                />
+              ) : (
+                <div className="divide-y rounded-lg border">
+                  {data.problems.items.map((problem) => (
+                    <div
+                      key={problem.id}
+                      className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <Link
+                          href={`/student/problems/${problem.slug}`}
+                          className="text-sm font-medium text-foreground hover:underline"
+                        >
+                          {problem.title}
+                        </Link>
+                        <p className="text-xs text-muted-foreground">
+                          {formatDifficulty(problem.difficulty)} ·{" "}
+                          {problem.hiddenTestCount} hidden test
+                          {problem.hiddenTestCount === 1 ? "" : "s"}
+                          {problem.assignment
+                            ? ` · ${problem.assignment.title} (due ${formatDateTime(problem.assignment.dueAt)})`
+                            : " · Practice"}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {problem.progress ? (
+                          <StatusBadge status={problem.progress.status} />
+                        ) : (
+                          <Badge variant="muted">Not attempted</Badge>
+                        )}
+                        <StatusBadge status={problem.difficulty} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-row items-start justify-between gap-4">
+              <div className="space-y-1.5">
+                <CardTitle className="flex items-center gap-2">
+                  <Activity className="size-4 text-primary" />
+                  Recent activity
+                </CardTitle>
+                <CardDescription>
+                  Your latest runs and graded submissions.
+                </CardDescription>
+              </div>
+              <Button asChild size="sm" variant="outline">
+                <Link href="/student/submissions">All submissions</Link>
+              </Button>
+            </CardHeader>
+            <CardContent>
+              {data.recentActivity.length === 0 ? (
+                <EmptyState
+                  icon={SquareTerminal}
+                  title="No submissions yet"
+                  description="Run or submit code in the workspace and your latest activity will appear here."
+                />
+              ) : (
+                <div className="divide-y rounded-lg border">
+                  {data.recentActivity.map((submission) => (
+                    <div
+                      key={submission.id}
+                      className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            href={`/student/submissions/${submission.id}`}
+                            className="text-sm font-medium text-foreground hover:underline"
+                          >
+                            {submission.problem.title}
+                          </Link>
+                          <Badge variant="outline">
+                            {submission.isRunOnly ? "Run" : "Submit"}
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {formatLanguage(submission.language)}
+                          {submission.assignmentTitle
+                            ? ` · ${submission.assignmentTitle}`
+                            : ""}{" "}
+                          · {formatDateTime(submission.submittedAt)}
+                        </p>
+                      </div>
+                      <StatusBadge status={submission.status} />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-3">
+          <Card>
+            <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <GraduationCap className="size-4 text-primary" />
                 Academic profile
@@ -48,113 +358,89 @@ export default async function StudentDashboardPage() {
               <CardDescription>
                 Your current enrolment details from the college record.
               </CardDescription>
-            </div>
-          </CardHeader>
-          <CardContent>
-            {data.profile ? (
-              <>
-                <DetailList
-                  items={[
-                    { label: "Student ID", value: data.profile.studentId },
-                    {
-                      label: "Roll number",
-                      value: data.profile.rollNumber || "Not provided",
-                    },
-                    {
-                      label: "Department",
-                      value: `${data.profile.department.name} (${data.profile.department.code})`,
-                    },
-                    {
-                      label: "Current semester",
-                      value: data.profile.currentSemester.label,
-                    },
-                    {
-                      label: "Batch",
-                      value: data.profile.batch
-                        ? `${data.profile.batch.name} (${data.profile.batch.code})`
-                        : "Not assigned",
-                    },
-                    {
-                      label: "Admission year",
-                      value: String(data.profile.admissionYear),
-                    },
-                  ]}
-                />
-                <Button asChild variant="outline" size="sm" className="mt-5">
-                  <Link href="/student/profile">
-                    <UserRound className="size-4" />
-                    View profile
-                  </Link>
-                </Button>
-              </>
-            ) : (
-              <EmptyState
-                icon={GraduationCap}
-                title="Student profile not set up"
-                description="Your account is active, but no student record is linked to it yet. Contact your college administrator."
+            </CardHeader>
+            <CardContent>
+              <DetailList
+                items={[
+                  { label: "Student ID", value: profile.studentId },
+                  {
+                    label: "Roll number",
+                    value: profile.rollNumber || "Not provided",
+                  },
+                  {
+                    label: "Department",
+                    value: `${profile.department.name} (${profile.department.code})`,
+                  },
+                  {
+                    label: "Current semester",
+                    value: profile.currentSemester.label,
+                  },
+                  {
+                    label: "Batch",
+                    value: profile.batch
+                      ? `${profile.batch.name} (${profile.batch.code})`
+                      : "Not assigned",
+                  },
+                ]}
               />
-            )}
-          </CardContent>
-        </Card>
+              <Button asChild variant="outline" size="sm" className="mt-5">
+                <Link href="/student/profile">
+                  <UserRound className="size-4" />
+                  View profile
+                </Link>
+              </Button>
+            </CardContent>
+          </Card>
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <FlaskConical className="size-4 text-primary" />
-              Lab enrolment
-            </CardTitle>
-            <CardDescription>
-              The lab you are enrolled in for practical sessions.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <EmptyState
-              icon={FlaskConical}
-              title="No lab enrolment yet"
-              description="Lab enrolment is managed by the Super Admin. Once you are enrolled in a lab, your lab details and assignments will appear here."
-            />
-          </CardContent>
-        </Card>
-      </div>
-
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <ClipboardList className="size-4 text-primary" />
-              Assignments
-            </CardTitle>
-            <CardDescription>
-              Coding assignments published for your lab.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <EmptyState
-              icon={ClipboardList}
-              title="No assignments yet"
-              description="When your teacher publishes an assignment for your lab, it will appear here with its instructions and deadline."
-            />
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Code2 className="size-4 text-primary" />
-              Practice problems
-            </CardTitle>
-            <CardDescription>
-              Solve lab problems in your browser-based coding workspace.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <EmptyState
-              icon={Code2}
-              title="Problem bank coming soon"
-              description="The problem library and coding workspace will appear here once they are enabled for your account."
-            />
-          </CardContent>
-        </Card>
+          <Card className="lg:col-span-2">
+            <CardHeader className="flex flex-row items-start justify-between gap-4">
+              <div className="space-y-1.5">
+                <CardTitle className="flex items-center gap-2">
+                  <FlaskConical className="size-4 text-primary" />
+                  Lab enrolment
+                </CardTitle>
+                <CardDescription>
+                  Active labs and batches linked to your student record.
+                </CardDescription>
+              </div>
+              <Button asChild size="sm" variant="outline">
+                <Link href="/student/labs">Lab details</Link>
+              </Button>
+            </CardHeader>
+            <CardContent>
+              {data.labs.length === 0 ? (
+                <EmptyState
+                  icon={FlaskConical}
+                  title="No lab enrolment yet"
+                  description="Lab enrolment is managed by the Super Admin. Once you are enrolled in a lab, your lab details and assignments will appear here."
+                />
+              ) : (
+                <div className="divide-y rounded-lg border">
+                  {data.labs.map((lab) => (
+                    <div
+                      key={`${lab.id}-${lab.batch.id}`}
+                      className="flex flex-col gap-1 p-3 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div>
+                        <p className="text-sm font-medium text-foreground">
+                          {lab.name}{" "}
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {lab.code}
+                          </span>
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {lab.batch.name} ({lab.batch.code}) ·{" "}
+                          {lab.academicSession.name} · Room {lab.roomNumber}
+                        </p>
+                      </div>
+                      <ListChecks className="size-4 text-muted-foreground" />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
       </div>
     </>
   );

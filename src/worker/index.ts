@@ -1,0 +1,114 @@
+import { Worker } from "bullmq";
+import { getEnv } from "@/env";
+import { prisma } from "@/server/db/prisma";
+import { logger } from "@/server/observability/logger";
+import {
+  createQueueConnection,
+  JUDGE_SUBMISSION_JOB_NAME,
+  type JudgeSubmissionJobData,
+} from "@/server/queue/submissions";
+import {
+  markStuckSubmissions,
+  processJudgeSubmission,
+} from "@/worker/jobs/judge-submission";
+
+async function main(): Promise<void> {
+  const env = getEnv();
+  const connection = createQueueConnection("college-code-hub-worker");
+
+  const worker = new Worker<JudgeSubmissionJobData>(
+    env.SUBMISSION_QUEUE_NAME,
+    async (job) => {
+      if (
+        job.name !== JUDGE_SUBMISSION_JOB_NAME ||
+        typeof job.data?.submissionId !== "string" ||
+        job.data.submissionId.length === 0
+      ) {
+        throw new Error("Invalid judge submission job payload.");
+      }
+      return processJudgeSubmission(job.data.submissionId, {
+        attempt: job.attemptsMade + 1,
+        maxAttempts: job.opts.attempts ?? env.SUBMISSION_JOB_ATTEMPTS,
+      });
+    },
+    {
+      connection,
+      prefix: env.SUBMISSION_QUEUE_PREFIX,
+      concurrency: env.SUBMISSION_WORKER_CONCURRENCY,
+    },
+  );
+
+  worker.on("completed", (job, result: { status?: string | null; skipped?: boolean }) => {
+    logger.info("worker.job_completed", {
+      jobId: job.id,
+      submissionId: job.data.submissionId,
+      status: result?.status ?? null,
+      skipped: result?.skipped ?? false,
+    });
+  });
+  worker.on("failed", (job, error) => {
+    logger.warn("worker.job_failed", {
+      jobId: job?.id,
+      submissionId: job?.data.submissionId,
+      attempt: job ? job.attemptsMade : null,
+      error: error.message,
+    });
+  });
+  worker.on("error", (error) => {
+    logger.error("worker.error", { error: error.message });
+  });
+
+  const sweep = async () => {
+    try {
+      const count = await markStuckSubmissions();
+      if (count > 0) {
+        logger.warn("worker.stuck_submissions_reaped", { count });
+      }
+    } catch (error) {
+      logger.error("worker.stuck_sweep_failed", {
+        error: error instanceof Error ? error.message : "unknown",
+      });
+    }
+  };
+  await sweep();
+  const sweepTimer = setInterval(
+    () => void sweep(),
+    env.SUBMISSION_SWEEP_INTERVAL_MS,
+  );
+  sweepTimer.unref();
+
+  logger.info("worker.started", {
+    queue: env.SUBMISSION_QUEUE_NAME,
+    prefix: env.SUBMISSION_QUEUE_PREFIX,
+    concurrency: env.SUBMISSION_WORKER_CONCURRENCY,
+  });
+
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info("worker.shutting_down", { signal });
+    clearInterval(sweepTimer);
+    try {
+      await worker.close();
+    } catch {
+      // Best effort during process shutdown.
+    }
+    try {
+      await connection.quit();
+    } catch {
+      connection.disconnect();
+    }
+    await prisma.$disconnect();
+  };
+
+  process.once("SIGINT", () => void shutdown("SIGINT"));
+  process.once("SIGTERM", () => void shutdown("SIGTERM"));
+}
+
+main().catch((error) => {
+  logger.error("worker.start_failed", {
+    error: error instanceof Error ? error.message : "unknown",
+  });
+  process.exitCode = 1;
+});

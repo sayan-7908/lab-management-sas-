@@ -2,6 +2,21 @@ import { Brand } from "@/components/layout/brand";
 import { SidebarNav } from "@/components/layout/sidebar-nav";
 import { ROLE_HOME_PATH, ROLE_LABELS, type AppRole } from "@/lib/auth/roles";
 
+function footerCopy(role: AppRole): { title: string; description: string } {
+  if (role === "STUDENT") {
+    return {
+      title: "Student workspace",
+      description:
+        "Practice problems, assignments, labs, and your own submission history are live. Leaderboards arrive in Phase 6.",
+    };
+  }
+  return {
+    title: "Teaching workspace",
+    description:
+      "Labs, rosters, assignments, and the question bank are live. Student submission review and grading arrive with Phase 5.",
+  };
+}
+
 export function SidebarPanel({
   role,
   onNavigate,
@@ -9,6 +24,7 @@ export function SidebarPanel({
   role: AppRole;
   onNavigate?: () => void;
 }) {
+  const footer = footerCopy(role);
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-16 items-center border-b border-sidebar-border px-5">
@@ -25,11 +41,10 @@ export function SidebarPanel({
       <SidebarNav role={role} onNavigate={onNavigate} />
       <div className="border-t border-sidebar-border px-5 py-4">
         <p className="text-xs font-medium text-sidebar-foreground/80">
-          Phase 3 teaching workspace
+          {footer.title}
         </p>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          Labs, rosters, assignments, and the question bank are live. Student
-          submissions and grading arrive with Phases 4–5.
+          {footer.description}
         </p>
       </div>
     </div>

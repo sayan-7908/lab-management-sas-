@@ -78,7 +78,7 @@ export default async function TeacherSubmissionsPage() {
               <EmptyState
                 icon={SquareTerminal}
                 title="Submissions not available yet"
-                description="The code execution pipeline and submission records arrive in Phase 4. No placeholder submission counts are shown."
+                description="Submission review and gradebook workflows arrive with the grading phase. No placeholder submission counts are shown."
                 className="py-6"
               />
             </CardContent>
@@ -96,7 +96,7 @@ export default async function TeacherSubmissionsPage() {
               <EmptyState
                 icon={SquareTerminal}
                 title="Grading not available yet"
-                description="Marks, feedback, and evaluation workflows are not implemented in Phase 3. No simulated grades are shown."
+                description="Marks, feedback, and evaluation workflows arrive with the grading phase. No simulated grades are shown."
                 className="py-6"
               />
             </CardContent>

@@ -232,8 +232,8 @@ export default async function TeacherStudentDetailPage({
                 <SquareTerminal />
                 <AlertDescription>
                   Student submissions, attempts, and grades will appear here once
-                  the Phase 4 judge and Phase 5 gradebook are implemented. No
-                  placeholder scores are shown.
+                  the submission review and gradebook workflows are implemented.
+                  No placeholder scores are shown.
                 </AlertDescription>
               </Alert>
             </CardContent>

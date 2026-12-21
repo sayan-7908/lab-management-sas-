@@ -2,7 +2,7 @@
 
 A lab-centric coding and laboratory management platform for colleges, built with Next.js App Router, TypeScript, PostgreSQL, Prisma, Redis, Auth.js, and Argon2id.
 
-**Current status:** Phase 1 (Foundation, Database, Authentication, RBAC, Layouts), Phase 2 (Super Admin Organization and Lab Management), and Phase 3 (Teacher Dashboard, Assignments, and Question Authoring) are complete and verified. Phase 4 has not started and requires explicit approval. See [`docs/roadmap.md`](docs/roadmap.md) for the phase plan.
+**Current status:** Phase 1 (Foundation, Database, Authentication, RBAC, Layouts), Phase 2 (Super Admin Organization and Lab Management), Phase 3 (Teacher Dashboard, Assignments, and Question Authoring), and Phase 4 (Student Coding Workspace and Submission Engine) are implemented and verified locally; Phase 4 awaits approval and real Docker/Judge0 execution validation on a Docker-capable host. Phase 5 has not started. See [`docs/roadmap.md`](docs/roadmap.md) for the phase plan.
 
 ## Phase 1 overview
 
@@ -21,7 +21,7 @@ A lab-centric coding and laboratory management platform for colleges, built with
 - **Student and teacher management:** create, edit, activate/deactivate, search, filter, assign department/semester/batch, generated unique IDs, temporary-password onboarding, and profile pages.
 - **Lab management:** create/edit/archive labs with draft and active states, one primary teacher assignment enforced by transactions and partial unique indexes, batch assignment and enrollment management, weekly schedules with overlap prevention, and archived labs kept read-only.
 - **Announcements and settings:** targeted announcements (all, role, department, lab) with priority and publish/expiry windows; system settings for college name, IANA timezone, and active academic session.
-- **Analytics and exports:** live counts for accounts, academics, labs, enrollments, announcements, department summaries, and lab utilization; CSV exports for students, teachers, and labs with spreadsheet formula-injection neutralization. Submission analytics is explicitly marked unavailable until Phase 4.
+- **Analytics and exports:** live counts for accounts, academics, labs, enrollments, announcements, department summaries, and lab utilization; CSV exports for students, teachers, and labs with spreadsheet formula-injection neutralization. Submission analytics remains an explicit `available: false` placeholder pending the analytics phase; no synthetic metrics are displayed.
 - **Audit and security:** every `/admin/*` page and `/api/v1/admin/*` endpoint requires server-side `SUPER_ADMIN` authorization; mutations enforce same-origin and JSON checks and write audit entries; a read-only audit log page supports search, filters, pagination, and metadata inspection.
 
 ## Phase 3 overview
@@ -31,7 +31,17 @@ A lab-centric coding and laboratory management platform for colleges, built with
 - **Question Bank:** lab-scoped coding problems with title, description, input/output format, constraints, Easy/Medium/Hard difficulty, starter templates for Python/C/C++/Java/JavaScript, visible and hidden test cases, ordering, and execution time/memory limits. Problem status transitions enforce readiness, and problems attached to active (draft or published) assignments cannot be archived or deleted by teachers.
 - **Scoping and security:** teacher lab ownership is always resolved from the active `TeacherLabAssignment` (never client-supplied `labId`); cross-lab resources return 404 and missing active labs return 403 `NO_ACTIVE_LAB`; mutations enforce same-origin and JSON checks, Zod validation, and audit logging.
 - **Super Admin oversight:** admin assignment and problem-bank pages with live lists, details, and override support. Locked-content overrides require a recorded reason and write audit entries (`ASSIGNMENT_OVERRIDE_UPDATED`, `PROBLEM_OVERRIDE_UPDATED`, and question/test-case override actions); teacher attempts to use overrides are rejected.
-- **Student assignment API:** `/api/v1/student/assignments` lists only published assignments in labs with active enrollment and matching batch targeting; detail responses filter hidden test cases at query time and expose only a hidden-test count. Draft or untargeted assignments return 404. The full coding workspace remains Phase 4.
+- **Student assignment API:** `/api/v1/student/assignments` lists only published assignments in labs with active enrollment and matching batch targeting; detail responses filter hidden test cases at query time and expose only a hidden-test count. Draft or untargeted assignments return 404. The coding workspace was added in Phase 4.
+
+## Phase 4 overview
+
+- **Student workspace:** live dashboard with solved/attempted problems, submission counts, acceptance rate, current streak, upcoming deadlines, difficulty progress, recent activity, and lab enrolment; problem bank with search/difficulty/progress filters and pagination; targeted assignment list/detail pages; lab details; and own submission history/detail pages. Every value comes from PostgreSQL.
+- **Coding workspace:** Monaco Editor with per-language starter code, language selector for Python, C, C++, Java, and JavaScript, problem description/input/output/constraints, visible sample tests and hidden-test count, optional custom input, Run and Submit actions, live polling for `PENDING`/`RUNNING`, verdict badges, compile output, visible test output, and execution time/memory. Desktop problem/editor panels are resizable with a pointer-draggable, keyboard-accessible ARIA separator (Left/Right arrow steps, Home/End bounds, double-click reset); mobile layouts use Problem/Code/Results tabs.
+- **Run vs Submit:** Run executes only visible sample tests or one custom input and never affects progress or scores; Submit executes all visible and hidden tests. Only an `ACCEPTED` graded submission marks a problem `SOLVED` in `StudentProgress`.
+- **Secure execution pipeline:** the web process never compiles or runs student code. It validates source/custom-input sizes, checks access and assignment windows, applies Redis-backed per-user run/submit rate limits (`429 RATE_LIMITED` with `Retry-After`), creates a `PENDING` submission, and enqueues a BullMQ job containing only the submission ID (`jobId = submissionId`).
+- **Worker and Judge0 CE:** a separate BullMQ worker claims submissions idempotently (`PENDING → RUNNING`), loads tests server-side, calls Judge0 CE over the internal Docker network with CPU/wall time, memory, process/thread, file-size, network-disabled, and output-truncation limits, maps Judge0 statuses to stable verdicts, retries transient failures with exponential backoff, and reaps stale `RUNNING` submissions as `SYSTEM_ERROR`. Queue failures mark the submission `SYSTEM_ERROR` and return `503 SUBMISSION_QUEUE_UNAVAILABLE`. Judge0 CE 1.13.1 limitation: cgroup OOM kills map to Runtime Error (status 12) because Judge0 has no distinct memory-exceeded status, so real memory-limit violations surface as `RUNTIME_ERROR` (internal `MEMORY_LIMIT_EXCEEDED` handling remains defensive).
+- **Hidden-test protection:** hidden test inputs/expected outputs are never queried for student workspace responses, and hidden `SubmissionResult` rows are stored without stdout/stderr. Student DTOs expose only order, verdict, time, and memory for hidden results; `SYSTEM_ERROR` hides internal details. Students can only read their own submissions; foreign or malformed IDs return `404`.
+- **Database:** Phase 4 migration adds `SubmissionStatus`, `Submission` (including `startedAt`), `SubmissionResult`, and `StudentProgress` with SQL checks for timelines, metrics, run-only custom input, progress status, and accepted/attempted consistency.
 
 ## Tech stack
 
@@ -42,13 +52,15 @@ A lab-centric coding and laboratory management platform for colleges, built with
 | UI | Tailwind CSS 4, shadcn-style primitives, Radix UI, Lucide, next-themes, sonner |
 | Data | PostgreSQL 17, Prisma 6 |
 | Auth | Auth.js (`next-auth` v4) Credentials + JWT, `@node-rs/argon2` (Argon2id) |
-| Cache / limits | Redis (`ioredis`); Redis 7 recommended for Docker and future BullMQ phases |
+| Cache / queues / limits | Redis (`ioredis`) and BullMQ (requires Redis 5+; Redis 7 in Docker/CI) |
+| Code execution | Judge0 CE (`judge0/judge0:1.13.1`) in isolated internal Compose services; separate BullMQ worker |
+| Editor | Monaco Editor (`@monaco-editor/react`) |
 | Validation | Zod 4, react-hook-form |
 
 ## Prerequisites
 
 - Node.js 24 and npm (versions pinned by `.nvmrc` and `package-lock.json`)
-- Docker Desktop/Engine (recommended for PostgreSQL and Redis), **or** a local PostgreSQL 17 server and Redis server
+- Docker Desktop/Engine (recommended: provides PostgreSQL, Redis, Judge0 CE, and the worker), **or** a local PostgreSQL 17 server, a Redis 5+ server (Redis 7 recommended for BullMQ), and a reachable Judge0 CE instance
 
 ## Quick start (Docker development services + host Next.js)
 
@@ -59,7 +71,7 @@ A lab-centric coding and laboratory management platform for colleges, built with
    # PowerShell: Copy-Item .env.example .env
    ```
 
-   Edit `.env` and set at least `NEXTAUTH_SECRET` (32+ characters), `SEED_ADMIN_PASSWORD`, and `SEED_DEMO_PASSWORD`. Generate a secret with:
+   Edit `.env` and set at least `NEXTAUTH_SECRET` (32+ characters), `SEED_ADMIN_PASSWORD`, and `SEED_DEMO_PASSWORD`. For the full Compose stack also set `JUDGE0_AUTH_TOKEN`, `JUDGE0_POSTGRES_PASSWORD`, and `JUDGE0_REDIS_PASSWORD`. Generate a secret with:
 
    ```bash
    node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
@@ -92,6 +104,8 @@ A lab-centric coding and laboratory management platform for colleges, built with
 
    Open <http://localhost:3000>.
 
+To execute submissions locally outside Compose, run `npm run worker` (loads `.env`; against Redis 5+ and a reachable Judge0 CE instance using `JUDGE0_URL`/`JUDGE0_AUTH_TOKEN`). For a self-contained stack including Judge0 CE and the worker, use `docker compose up -d --build` (see [Docker](#docker)).
+
 ### Alternative without Docker (embedded PostgreSQL fallback)
 
 On machines without Docker, `scripts/local-db.ts` can start an embedded PostgreSQL 17 cluster on port 5433 and create both databases:
@@ -101,7 +115,7 @@ npm run db:local:start   # keep running; press Ctrl+C to stop
 npm run db:local:stop    # stops the local cluster
 ```
 
-Point `DATABASE_URL` and `TEST_DATABASE_URL` in `.env` at `127.0.0.1:5433` (instead of 5432), then run the same generate/migrate/seed commands. Redis must still be running and reachable via `REDIS_URL`; on Windows, a local Redis server or portable Redis build can be used during development. Use Redis 7 when possible — the future BullMQ phases require it.
+Point `DATABASE_URL` and `TEST_DATABASE_URL` in `.env` at `127.0.0.1:5433` (instead of 5432), then run the same generate/migrate/seed commands. Redis must still be running and reachable via `REDIS_URL`; on Windows, a local Redis server or portable Redis build can be used during development. Use Redis 7 when possible — BullMQ requires Redis 5+ and rejects older servers; local integration tests inject memory rate limiting/fake queue clients when Redis 5+ is unavailable.
 
 ## Seeded development accounts
 
@@ -113,7 +127,7 @@ Point `DATABASE_URL` and `TEST_DATABASE_URL` in `.env` at `127.0.0.1:5433` (inst
 | Teacher | `teacher@collegecodehub.local` | `SEED_DEMO_PASSWORD` |
 | Student | `student@collegecodehub.local` | `SEED_DEMO_PASSWORD` |
 
-The seed also creates Phase 2 and Phase 3 demo data: CSE and ECE departments, 8 semesters, the active `2026-2027` and inactive `2025-2026` academic sessions, CSE and ECE batches and courses, the active lab `LAB-PROG-1` assigned to the demo teacher, a draft `LAB-NET-1` lab, a lab batch, an active student enrollment, a weekly lab schedule, a global announcement, Phase 3 coding content (published problem `Sum of Digits` with a Python starter template and visible/hidden tests, draft problem `Reverse a String`, and published whole-lab assignment `Loops and Number Basics` due 2027-01-15), and minimal system settings. It is idempotent and preserves existing account passwords when re-run. It refuses to run with `NODE_ENV=production` unless `ALLOW_PRODUCTION_SEED=true` is set explicitly.
+The seed also creates Phase 2, Phase 3, and Phase 4 demo data: CSE and ECE departments, 8 semesters, the active `2026-2027` and inactive `2025-2026` academic sessions, CSE and ECE batches and courses, the active lab `LAB-PROG-1` assigned to the demo teacher, a draft `LAB-NET-1` lab, a lab batch, an active student enrollment, a weekly lab schedule, a global announcement, Phase 3 coding content (published problem `Sum of Digits` with Python, C, C++, Java, and JavaScript starter templates plus visible/hidden tests, draft problem `Reverse a String`, and published whole-lab assignment `Loops and Number Basics` due 2027-01-15), and minimal system settings. No fake submissions or progress rows are seeded; those are created only by real runs/submissions through the worker. The seed is idempotent and preserves existing account passwords when re-run. It refuses to run with `NODE_ENV=production` unless `ALLOW_PRODUCTION_SEED=true` is set explicitly.
 
 ## Environment variables
 
@@ -131,6 +145,21 @@ The seed also creates Phase 2 and Phase 3 demo data: CSE and ECE departments, 8 
 | `ALLOW_PRODUCTION_SEED` | Production seed only | Must be `"true"` to allow the development seed with `NODE_ENV=production` |
 | `LOCAL_DB_PORT` | No | Port for the embedded PostgreSQL fallback (default `5433`) |
 | `SMOKE_BASE_URL` | Smoke test only | Overrides the server URL used by `npm run smoke` |
+| `SMOKE_LIVE_EXECUTION` | Smoke test only | Set to `"true"` to poll live Run submissions through Judge0 for all five languages (requires the worker and Judge0 CE) |
+| `JUDGE0_URL` | Worker | Judge0 CE base URL, default `http://localhost:2358` (Compose worker uses `http://judge0-server:2358`) |
+| `JUDGE0_AUTH_TOKEN` | Compose / Judge0 | Judge0 `X-Auth-Token` authentication token; required by the Compose stack and passed to Judge0 as `AUTHN_TOKEN` |
+| `JUDGE0_REQUEST_TIMEOUT_MS` / `JUDGE0_POLL_INTERVAL_MS` / `JUDGE0_POLL_MAX_ATTEMPTS` / `JUDGE0_MAX_OUTPUT_CHARS` | Worker | Judge0 request timeout (default 15000 ms), poll interval (500 ms), max poll attempts (120), and output truncation (10000 chars) |
+| `JUDGE0_LANGUAGE_ID_PYTHON` / `_C` / `_CPP` / `_JAVA` / `_JAVASCRIPT` | Worker | Server-side Judge0 language IDs (defaults 71, 50, 54, 62, 63) |
+| `JUDGE0_POSTGRES_DB` / `JUDGE0_POSTGRES_USER` / `JUDGE0_POSTGRES_PASSWORD` | Compose Judge0 | Dedicated Judge0 CE database credentials; password is required by `docker-compose.yml` |
+| `JUDGE0_REDIS_PASSWORD` | Compose Judge0 | Required Redis password for Judge0 CE's dedicated Redis service |
+| `JUDGE0_WORKER_COUNT` | Compose Judge0 | Judge0 worker parallelism in `judge0-worker` (default `2`) |
+| `SUBMISSION_QUEUE_NAME` / `SUBMISSION_QUEUE_PREFIX` | Web + worker | BullMQ queue name and key prefix (defaults `code-submissions` and `college-code-hub`) |
+| `SUBMISSION_MAX_SOURCE_CHARS` / `SUBMISSION_MAX_CUSTOM_INPUT_CHARS` | Web + worker | Source code (65536) and run-only custom input (10000) character limits |
+| `SUBMISSION_RUN_RATE_LIMIT` / `SUBMISSION_RUN_RATE_WINDOW_SECONDS` | Web | Per-user Run rate limit (default 10 per 60 seconds) |
+| `SUBMISSION_SUBMIT_RATE_LIMIT` / `SUBMISSION_SUBMIT_RATE_WINDOW_SECONDS` | Web | Per-user Submit rate limit (default 5 per 60 seconds) |
+| `SUBMISSION_JOB_ATTEMPTS` / `SUBMISSION_JOB_BACKOFF_MS` | Web + worker | BullMQ job attempts (default 3) and exponential backoff base (default 2000 ms) |
+| `SUBMISSION_ENQUEUE_TIMEOUT_MS` | Web | Maximum wait for enqueue before returning `503 SUBMISSION_QUEUE_UNAVAILABLE` (default 5000 ms) |
+| `SUBMISSION_STUCK_TIMEOUT_MS` / `SUBMISSION_WORKER_CONCURRENCY` / `SUBMISSION_SWEEP_INTERVAL_MS` | Worker | Stale `RUNNING` sweep threshold (600000 ms), worker concurrency (4), and sweep interval (60000 ms) |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Compose | Database credentials for Compose services; URL-encode reserved characters in the password |
 | `POSTGRES_PORT` / `REDIS_PORT` | Compose dev | Host port mappings in `docker-compose.dev.yml` |
 | `APP_PORT` | Compose | Host port for the web container in `docker-compose.yml` (default `3000`) |
@@ -140,6 +169,7 @@ The seed also creates Phase 2 and Phase 3 demo data: CSE and ECE departments, 8 
 | Command | Purpose |
 |---|---|
 | `npm run dev` | Start Next.js development server |
+| `npm run worker` | Start the BullMQ judge worker locally (loads `.env` via `tsx -r dotenv/config`) |
 | `npm run build` | Production build (standard output; Docker builds set `NEXT_OUTPUT=standalone`) |
 | `npm run start` | Start the production server (`next start`) |
 | `npm run lint` | ESLint |
@@ -158,9 +188,9 @@ The seed also creates Phase 2 and Phase 3 demo data: CSE and ECE departments, 8 
 
 ## Testing
 
-- **Unit tests** (`tests/unit`): Argon2id hashing/verification/rehash detection, validation schemas (including Phase 2 admin payloads and query filters and Phase 3 teaching/assignment/problem payloads), role/callback/redirect rules, session validity logic, rate limiter stores (including Lua script parsing and fallback), API errors/CSRF/content-type/request-body helpers, admin and teacher route auth/CSRF wrappers, Phase 3 scope/readiness/lock/override helpers, query parsing, CSV escaping/formula neutralization, and formatting helpers.
-- **Integration tests** (`tests/integration`): database constraints (partial unique indexes, checks, lower-email uniqueness), credential authentication/lockout/rate limiting/rehash/audit, password change and admin reset with `sessionVersion` invalidation, Phase 2 admin reference data, student/teacher management, lab lifecycle and one-teacher/one-lab enforcement, enrollments/schedules, announcements/settings/audit logs/analytics/CSV exports, Phase 3 problem and assignment lifecycle, publish readiness, teacher lock and override guards, audited super-admin overrides, test-case/question reordering, teacher workspace/roster/student detail, student assignment targeting and hidden-test filtering, route-level API authorization/CSRF/JSON checks, dashboard queries, idempotent seeding, and live Redis rate limiting. Tests run sequentially, apply migrations to the test database, truncate application tables between tests, and refuse to run unless the database name contains `test`. The live Redis suite skips itself if Redis is unreachable.
-- **Smoke test** (`scripts/smoke-test.ts`): run `npm run build && npm run start` in one terminal, then `npm run smoke` in another (or set `SMOKE_BASE_URL` if the server is elsewhere). It verifies health, public/protected redirects, login/logout for all roles, cross-role page/API denials (including teacher/student denials from admin management APIs), Phase 2 admin pages and live data, analytics, CSV exports, Phase 3 admin and teacher pages, live teacher assignment/problem APIs, problem and assignment creation/publish, teacher lock and override guards, audited super-admin overrides, student assignment visibility with hidden-test filtering, CSRF/content-type enforcement, audited department create/update/delete, admin reset, forced password change, session invalidation, and CSRF cookie handling with a cookie jar. It creates and removes one throwaway student account, one throwaway department, and throwaway Phase 3 assignments/problems (including their audit entries) and requires the seeded admin and demo credentials in `.env`.
+- **Unit tests** (`tests/unit`): Argon2id hashing/verification/rehash detection, validation schemas (including Phase 2 admin payloads and query filters, Phase 3 teaching/assignment/problem payloads, and Phase 4 submission/workspace payloads), role/callback/redirect rules, session validity logic, rate limiter stores (including Lua script parsing and fallback), API errors/CSRF/content-type/request-body helpers, admin, teacher, and student API route auth/CSRF wrappers, Phase 3 scope/readiness/lock/override helpers, Phase 4 Judge0 client request/limit/verdict mapping, query parsing, CSV escaping/formula neutralization, and formatting helpers.
+- **Integration tests** (`tests/integration`): database constraints (partial unique indexes, checks, lower-email uniqueness, Phase 4 submission/progress constraints), credential authentication/lockout/rate limiting/rehash/audit, password change and admin reset with `sessionVersion` invalidation, Phase 2 admin reference data, student/teacher management, lab lifecycle and one-teacher/one-lab enforcement, enrollments/schedules, announcements/settings/audit logs/analytics/CSV exports, Phase 3 problem and assignment lifecycle, publish readiness, teacher lock and override guards, audited super-admin overrides, test-case/question reordering, teacher workspace/roster/student detail, student assignment targeting and hidden-test filtering, Phase 4 student dashboard/problem/assignment/lab data scoping, submission creation/permissions/rate limiting/source limits, Judge0 worker idempotency/retries/stuck-submission recovery/progress updates/hidden-result redaction, student submission API auth/CSRF/queue-unavailable behavior, route-level API authorization/JSON checks, idempotent seeding, and live Redis rate limiting. Tests run sequentially, apply migrations to the test database, truncate application tables between tests, and refuse to run unless the database name contains `test`. The live Redis rate-limit suite skips itself if Redis is unreachable; Phase 4 queue/worker tests inject fake queue and Judge0 clients. An opt-in live Redis 5+/BullMQ suite (`tests/integration/bullmq-live.test.ts`, enabled with `LIVE_BULLMQ_REDIS_URL` and `REDIS_URL` pointing at Redis 5+) verifies real queue `jobId` deduplication, Worker retries with backoff, the actual `src/worker/index.ts` entrypoint, the HTTP Judge0 client contract against a local mock HTTP server, Run/Submit persistence, hidden-output redaction, and stale submission sweeping; the mock server is not live Judge0 CE.
+- **Smoke test** (`scripts/smoke-test.ts`): run `npm run build && npm run start` in one terminal, then `npm run smoke` in another (or set `SMOKE_BASE_URL` if the server is elsewhere). It verifies health, public/protected redirects, login/logout for all roles, cross-role page/API denials (including teacher/student denials from admin management APIs), Phase 2 admin pages and live data, analytics, CSV exports, Phase 3 admin and teacher pages, live teacher assignment/problem APIs, problem and assignment creation/publish, teacher lock and override guards, audited super-admin overrides, student assignment visibility with hidden-test filtering, Phase 4 student dashboard/problems/assignments/labs/submissions pages and APIs, workspace rendering, hidden-test leakage checks, Run/Submit CSRF/content-type/validation/404 guards, queue-unavailable fallback, CSRF cookie handling with a cookie jar, audited department create/update/delete, admin reset, forced password change, and session invalidation. With `SMOKE_LIVE_EXECUTION=true` and a running worker + Judge0 CE it also executes a real Run in Python, C, C++, Java, and JavaScript and polls each to `ACCEPTED`. It creates and removes one throwaway student account, one throwaway department, throwaway Phase 3 assignments/problems, their submissions/results/progress, audit rows, and rate-limit keys, and requires the seeded admin and demo credentials in `.env`.
 
 ## Docker
 
@@ -174,13 +204,14 @@ docker compose -f docker-compose.dev.yml down        # add -v to delete data vol
 
 ### Application stack
 
-`docker-compose.yml` builds the web image from `docker/web.Dockerfile` and runs `postgres`, `redis`, a one-shot `migrate` service (`prisma migrate deploy`), and `web`.
+`docker-compose.yml` builds the web image from `docker/web.Dockerfile` and the worker image from `docker/worker.Dockerfile`, and runs `postgres`, `redis`, a one-shot `migrate` service (`prisma migrate deploy`), `worker` (BullMQ judge worker, non-root, no public ports), and the isolated Judge0 CE tier (`judge0-server`, `judge0-worker`, its own `judge0-db`, and `judge0-redis`), plus `web`.
 
 ```bash
-cp .env.example .env   # set NEXTAUTH_SECRET and other values
+cp .env.example .env   # set NEXTAUTH_SECRET, JUDGE0_AUTH_TOKEN, Judge0 DB/Redis passwords, and other values
 docker compose up -d --build
 docker compose ps
 docker compose logs -f web
+docker compose logs -f worker judge0-server
 ```
 
 Optional demo seed inside the Compose network (development bootstrap only):
@@ -189,9 +220,9 @@ Optional demo seed inside the Compose network (development bootstrap only):
 docker compose run --rm -e NODE_ENV=development migrate npm run db:seed
 ```
 
-The `migrate` service uses the builder image (with Prisma CLI and seed tooling); `web` runs the minimal Next.js standalone output as a non-root user. PostgreSQL and Redis are not published to the host in `docker-compose.yml`; the web app is published on `APP_PORT` (default 3000). The web container health check calls `/api/v1/health`.
+The `migrate` service uses the builder image (with Prisma CLI and seed tooling); `web` runs the minimal Next.js standalone output as a non-root user, and `worker` runs `src/worker/index.ts` as a non-root user. PostgreSQL, Redis, the worker, and all Judge0 CE services are not published to the host in `docker-compose.yml`; only the web app is published on `APP_PORT` (default 3000). The web container health check calls `/api/v1/health`. Judge0 CE runs in privileged containers because its `isolate` sandbox requires them, uses its own database and password-protected Redis, has network access disabled for submissions, is reachable only over the internal Compose network at `http://judge0-server:2358` with `X-Auth-Token` authentication, and has its maximum CPU/wall/memory limits aligned with the application's validation bounds (`MAX_CPU_TIME_LIMIT=30`, `MAX_WALL_TIME_LIMIT=60`, `MAX_MEMORY_LIMIT=1048576`). Judge0 telemetry is disabled.
 
-> Note: Docker execution could not be performed in the local development environment used to build Phases 1–3 because Docker Desktop/WSL was unavailable. Compose files and the Dockerfile were YAML-validated, and the standalone output was packaged and smoke-tested outside the repo, but the Docker image build and Compose stack (including the Phase 2 and Phase 3 migrations) still need to be run once on a Docker-capable host.
+> Note: Docker execution could not be performed in the local development environment used to build Phases 1–4 because Docker Desktop/WSL and the Docker CLI were unavailable. Compose files and Dockerfiles were YAML/syntax-checked and cross-checked against upstream Judge0 CE `v1.13.1` source, and standalone output was smoke-tested outside the repo, but Docker image builds, Compose stack startup (including the Phase 4 worker and Judge0 CE services), container health checks, and real Judge0 execution for every supported language still need to be run once on a Docker-capable Linux host. The default local Redis listener (port 6379) is 3.0.504, below BullMQ's Redis 5+ requirement, so the default test and smoke paths use injected fakes and the `503 SUBMISSION_QUEUE_UNAVAILABLE` fallback. A temporary Redis 7.4.11 instance (port 6380) was used separately with `LIVE_BULLMQ_REDIS_URL`/`REDIS_URL` to verify real BullMQ deduplication, retries/backoff, the actual worker entrypoint, and the HTTP Judge0 contract against a local mock server (full integration suite: 21 files / 91 tests); that verifies Redis/BullMQ only, not Judge0 CE. Note also that Judge0 CE 1.13.1 reports cgroup OOM kills as Runtime Error (status 12) with no distinct memory-exceeded status.
 
 ## CI
 
@@ -203,11 +234,14 @@ The `migrate` service uses the builder image (with Prisma CLI and seed tooling);
 - JWT claims are never trusted alone: server components and route handlers reload the user and verify status, role, soft-delete state, and `sessionVersion` from PostgreSQL.
 - Mutating custom APIs require `Origin`/`Referer` same-origin validation and `Content-Type: application/json`. Auth.js endpoints retain their built-in CSRF token protection.
 - Login responses are generic; lockout, rate-limit, rehash, and authentication events are recorded in `AuditLog` without secrets.
-- Teacher resources are always scoped through the active `TeacherLabAssignment`, not client-provided lab IDs; student assignment responses filter hidden test cases at the query level and expose only a hidden-test count.
-- `NEXTAUTH_SECRET`, database credentials, seed passwords, and session cookies are excluded from Git via `.gitignore` and from Docker build context via `.dockerignore`.
+- Teacher resources are always scoped through the active `TeacherLabAssignment`, not client-provided lab IDs; student assignment and workspace responses filter hidden test cases at the query level and expose only a hidden-test count.
+- Student code is never executed in the Next.js process: only the BullMQ worker calls Judge0 CE over the internal Docker network with CPU, wall-time, memory, process/thread, file-size, network-disabled, and output-truncation limits. Worker payloads contain only the submission ID.
+- Hidden submission results store no stdout/stderr, student DTOs expose only order/verdict/time/memory for hidden cases, and students can read only their own submissions (foreign IDs return 404).
+- Run/Submit endpoints enforce source/custom-input size limits, per-user Redis-backed rate limits with `Retry-After`, assignment access windows, same-origin and JSON checks, and queue failure fallbacks (`503 SUBMISSION_QUEUE_UNAVAILABLE`).
+- `NEXTAUTH_SECRET`, database credentials, seed passwords, `JUDGE0_AUTH_TOKEN`, submission source code, and hidden test content are excluded from logs, Git via `.gitignore`, and Docker build context via `.dockerignore`.
 
 ## Documentation
 
 - [`docs/architecture.md`](docs/architecture.md) — approved architecture and RBAC/deployment decisions
-- [`docs/database.md`](docs/database.md) — schema design and implementation status through Phase 3
-- [`docs/roadmap.md`](docs/roadmap.md) — phase plan; Phase 1–3 verification summaries and Phase 4 gate
+- [`docs/database.md`](docs/database.md) — schema design and implementation status through Phase 4
+- [`docs/roadmap.md`](docs/roadmap.md) — phase plan; Phase 1–4 verification summaries and Phase 5 gate

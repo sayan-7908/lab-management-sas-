@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { hashPassword } from "../src/server/auth/password";
 import { disconnectRedis, getRedis } from "../src/server/cache/redis";
 import { prisma } from "../src/server/db/prisma";
+import { closeSubmissionQueue } from "../src/server/queue/submissions";
 
 /**
  * End-to-end HTTP smoke test. Runs against an already-running server
@@ -310,6 +311,24 @@ async function cleanupSmokeTeaching(
         where: { entityId: { in: entityIds } },
       });
     }
+    if (problemIds.length > 0) {
+      const submissions = await prisma.submission.findMany({
+        where: { problemId: { in: problemIds } },
+        select: { id: true },
+      });
+      const submissionIds = submissions.map((submission) => submission.id);
+      await prisma.studentProgress.deleteMany({
+        where: { problemId: { in: problemIds } },
+      });
+      if (submissionIds.length > 0) {
+        await prisma.submissionResult.deleteMany({
+          where: { submissionId: { in: submissionIds } },
+        });
+        await prisma.submission.deleteMany({
+          where: { id: { in: submissionIds } },
+        });
+      }
+    }
     if (assignmentIds.length > 0) {
       await prisma.assignment.deleteMany({
         where: { id: { in: assignmentIds } },
@@ -338,7 +357,12 @@ async function clearSmokeRateLimits(
     const keys = [
       `rl:login:ip:${ip}`,
       ...emails.map((email) => `rl:login:email:${hashIdentifier(email.toLowerCase().trim())}`),
-      ...userIds.flatMap((id) => [`rl:password-change:user:${id}`, `rl:admin-reset:user:${id}`]),
+      ...userIds.flatMap((id) => [
+        `rl:password-change:user:${id}`,
+        `rl:admin-reset:user:${id}`,
+        `rl:submission:run:user:${id}`,
+        `rl:submission:submit:user:${id}`,
+      ]),
     ];
     if (keys.length > 0) {
       await redis.del(...keys);
@@ -364,6 +388,8 @@ async function main(): Promise<void> {
   let seedLabId: string | undefined;
   let smokeProblemId: string | undefined;
   let smokeProblemTitle = "";
+  let smokeProblemSlug = "";
+  let studentUserId: string | undefined;
   let smokeAssignmentId: string | undefined;
   let smokeAssignmentTitle = "";
   let smokeDraftAssignmentId: string | undefined;
@@ -1255,6 +1281,7 @@ async function main(): Promise<void> {
       assert.equal(problem.visibility, "LAB");
       assert.equal(problem.status, "DRAFT");
       smokeProblemId = problem.id;
+      smokeProblemSlug = problem.slug;
       smokeProblemIds.push(problem.id);
 
       smokeAssignmentTitle = `Smoke Assignment ${smokeSuffix}`;
@@ -1587,9 +1614,11 @@ async function main(): Promise<void> {
       const me = await studentClient.request("/api/v1/me");
       const meBody = await expectStatus(me, 200, "GET /api/v1/me (student)");
       const mePayload = JSON.parse(meBody) as JsonEnvelope<{
+        id: string;
         role: string;
         student: { studentId: string } | null;
       }>;
+      studentUserId = mePayload.data.id;
       assert.equal(mePayload.data.role, "STUDENT");
       assert.equal(mePayload.data.student?.studentId, "STU-2026-0001");
 
@@ -1726,6 +1755,327 @@ async function main(): Promise<void> {
         ["visible-input\n"],
       );
     });
+
+    await step("student phase 4 workspace pages and APIs use live scoped data", async () => {
+      assert.ok(smokeAssignmentId, "smoke assignment id must exist");
+      assert.ok(smokeProblemSlug, "smoke problem slug must exist");
+
+      const pageChecks: Array<[string, string[]]> = [
+        ["/student/dashboard", ["Welcome back", "Solved problems", "Upcoming deadlines"]],
+        ["/student/problems", ["Problems", smokeProblemTitle]],
+        ["/student/assignments", ["Assignments", smokeAssignmentTitle]],
+        ["/student/labs", ["Labs", "LAB-PROG-1"]],
+        ["/student/submissions", ["Submissions"]],
+        ["/student/profile", ["Profile"]],
+        [
+          `/student/problems/${smokeProblemSlug}?assignmentId=${smokeAssignmentId}`,
+          [smokeProblemTitle, "Sample tests", "Submit"],
+        ],
+      ];
+      for (const [path, markers] of pageChecks) {
+        const response = await studentClient.request(path);
+        const body = await expectStatus(response, 200, `GET ${path}`);
+        assert.match(
+          response.headers.get("content-type") ?? "",
+          /text\/html/i,
+          `${path} should render HTML`,
+        );
+        for (const marker of markers) {
+          assert.ok(
+            body.includes(marker),
+            `${path} should include ${JSON.stringify(marker)}`,
+          );
+        }
+        assert.ok(
+          !body.includes(smokeHiddenInput.trim()),
+          `${path} must not expose hidden test input`,
+        );
+        assert.ok(
+          !body.includes(smokeHiddenOutput.trim()),
+          `${path} must not expose hidden test output`,
+        );
+      }
+
+      const dashboardRaw = await expectStatus(
+        await studentClient.request("/api/v1/student/dashboard"),
+        200,
+        "GET /api/v1/student/dashboard",
+      );
+      const dashboard = JSON.parse(dashboardRaw) as JsonEnvelope<{
+        profile: { studentId: string };
+        stats: {
+          totalSubmissions: number;
+          solvedProblems: number;
+          attemptedProblems: number;
+        };
+      }>;
+      assert.equal(dashboard.data.profile.studentId, "STU-2026-0001");
+      assert.equal(typeof dashboard.data.stats.totalSubmissions, "number");
+      assert.equal(typeof dashboard.data.stats.solvedProblems, "number");
+      assert.equal(typeof dashboard.data.stats.attemptedProblems, "number");
+
+      const problemsRaw = await expectStatus(
+        await studentClient.request("/api/v1/student/problems"),
+        200,
+        "GET /api/v1/student/problems",
+      );
+      assert.ok(!problemsRaw.includes(smokeHiddenInput.trim()));
+      assert.ok(!problemsRaw.includes(smokeHiddenOutput.trim()));
+      assert.ok(!problemsRaw.includes("isHidden"));
+      const problems = JSON.parse(problemsRaw) as JsonEnvelope<
+        Array<{ id: string; hiddenTestCount: number }>
+      >;
+      const listedProblem = problems.data.find((entry) => entry.id === smokeProblemId);
+      assert.ok(listedProblem, "smoke problem should be listed for the student");
+      assert.equal(listedProblem.hiddenTestCount, 1);
+
+      const workspacePath = `/api/v1/student/problems/${smokeProblemSlug}?assignmentId=${smokeAssignmentId}`;
+      const workspaceRaw = await expectStatus(
+        await studentClient.request(workspacePath),
+        200,
+        `GET ${workspacePath}`,
+      );
+      assert.ok(!workspaceRaw.includes(smokeHiddenInput.trim()));
+      assert.ok(!workspaceRaw.includes(smokeHiddenOutput.trim()));
+      assert.ok(!workspaceRaw.includes("isHidden"));
+      const workspace = JSON.parse(workspaceRaw) as JsonEnvelope<{
+        problem: { testCases: Array<{ input: string }>; hiddenTestCount: number };
+        supportedLanguages: string[];
+        permissions: { canRun: boolean; canSubmit: boolean };
+      }>;
+      assert.deepEqual(
+        workspace.data.problem.testCases.map((entry) => entry.input),
+        ["visible-input\n"],
+      );
+      assert.equal(workspace.data.problem.hiddenTestCount, 1);
+      assert.deepEqual(workspace.data.supportedLanguages, [
+        "PYTHON",
+        "C",
+        "CPP",
+        "JAVA",
+        "JAVASCRIPT",
+      ]);
+      assert.equal(workspace.data.permissions.canRun, true);
+      assert.equal(workspace.data.permissions.canSubmit, true);
+
+      const labsRaw = await expectStatus(
+        await studentClient.request("/api/v1/student/labs"),
+        200,
+        "GET /api/v1/student/labs",
+      );
+      const labs = JSON.parse(labsRaw) as JsonEnvelope<Array<{ code: string }>>;
+      assert.ok(labs.data.some((entry) => entry.code === "LAB-PROG-1"));
+
+      const submissionsRaw = await expectStatus(
+        await studentClient.request("/api/v1/student/submissions"),
+        200,
+        "GET /api/v1/student/submissions",
+      );
+      const submissions = JSON.parse(submissionsRaw) as JsonEnvelope<unknown[]>;
+      assert.ok(Array.isArray(submissions.data));
+
+      const missingSubmission = await studentClient.request(
+        "/api/v1/student/submissions/00000000-0000-4000-8000-000000000000",
+      );
+      const missingBody = await expectStatus(
+        missingSubmission,
+        404,
+        "GET unknown student submission",
+      );
+      assert.equal((JSON.parse(missingBody) as ErrorEnvelope).error.code, "NOT_FOUND");
+    });
+
+    await step("student submission endpoints enforce guards and queue availability", async () => {
+      assert.ok(smokeAssignmentId, "smoke assignment id must exist");
+      assert.ok(smokeProblemId, "smoke problem id must exist");
+
+      const noOrigin = await studentClient.request("/api/v1/student/run", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          problemId: smokeProblemId,
+          assignmentId: smokeAssignmentId,
+          language: "PYTHON",
+          sourceCode: "print('ok')",
+        }),
+      });
+      const noOriginBody = await expectStatus(
+        noOrigin,
+        403,
+        "POST student run without origin",
+      );
+      assert.equal(
+        (JSON.parse(noOriginBody) as ErrorEnvelope).error.code,
+        "CSRF_ORIGIN_MISSING",
+      );
+
+      const wrongType = await studentClient.request("/api/v1/student/run", {
+        method: "POST",
+        headers: { origin: baseUrl, "content-type": "text/plain" },
+        body: JSON.stringify({
+          problemId: smokeProblemId,
+          assignmentId: smokeAssignmentId,
+          language: "PYTHON",
+          sourceCode: "print('ok')",
+        }),
+      });
+      const wrongTypeBody = await expectStatus(
+        wrongType,
+        415,
+        "POST student run with text/plain",
+      );
+      assert.equal(
+        (JSON.parse(wrongTypeBody) as ErrorEnvelope).error.code,
+        "UNSUPPORTED_MEDIA_TYPE",
+      );
+
+      const invalidLanguage = await studentClient.request("/api/v1/student/run", {
+        method: "POST",
+        headers: { origin: baseUrl, "content-type": "application/json" },
+        body: JSON.stringify({
+          problemId: smokeProblemId,
+          assignmentId: smokeAssignmentId,
+          language: "RUST",
+          sourceCode: "fn main() {}",
+        }),
+      });
+      const invalidLanguageBody = await expectStatus(
+        invalidLanguage,
+        422,
+        "POST student run with unsupported language",
+      );
+      assert.equal(
+        (JSON.parse(invalidLanguageBody) as ErrorEnvelope).error.code,
+        "VALIDATION_ERROR",
+      );
+
+      const unknownProblem = await studentClient.request("/api/v1/student/run", {
+        method: "POST",
+        headers: { origin: baseUrl, "content-type": "application/json" },
+        body: JSON.stringify({
+          problemId: randomUUID(),
+          assignmentId: smokeAssignmentId,
+          language: "PYTHON",
+          sourceCode: "print('ok')",
+        }),
+      });
+      const unknownProblemBody = await expectStatus(
+        unknownProblem,
+        404,
+        "POST student run for unknown problem",
+      );
+      assert.equal(
+        (JSON.parse(unknownProblemBody) as ErrorEnvelope).error.code,
+        "NOT_FOUND",
+      );
+
+      const runResponse = await studentClient.request("/api/v1/student/run", {
+        method: "POST",
+        headers: { origin: baseUrl, "content-type": "application/json" },
+        body: JSON.stringify({
+          problemId: smokeProblemId,
+          assignmentId: smokeAssignmentId,
+          language: "PYTHON",
+          sourceCode: "print('smoke')",
+          customInput: "smoke\n",
+        }),
+      });
+      const runStatus = runResponse.status;
+      const runRaw = await readBody(runResponse);
+      if (runStatus === 503) {
+        const payload = JSON.parse(runRaw) as ErrorEnvelope;
+        assert.equal(payload.error.code, "SUBMISSION_QUEUE_UNAVAILABLE");
+        console.log(
+          "    (queue unavailable in this environment; verified 503 fallback)",
+        );
+        return;
+      }
+      assert.equal(
+        runStatus,
+        201,
+        `POST student run: expected HTTP 201 or 503, received ${runStatus}. Body: ${runRaw.slice(0, 300)}`,
+      );
+      const created = (JSON.parse(runRaw) as JsonEnvelope<{
+        id: string;
+        status: string;
+        isRunOnly: boolean;
+      }>).data;
+      assert.equal(created.status, "PENDING");
+      assert.equal(created.isRunOnly, true);
+    });
+
+    if (process.env.SMOKE_LIVE_EXECUTION === "true") {
+      await step("live Judge0 execution succeeds for every supported language", async () => {
+        assert.ok(smokeAssignmentId, "smoke assignment id must exist");
+        assert.ok(smokeProblemId, "smoke problem id must exist");
+
+        const programs: Array<[string, string]> = [
+          ["PYTHON", "print('ok')"],
+          [
+            "C",
+            "#include <stdio.h>\nint main(void) { printf(\"ok\\n\"); return 0; }",
+          ],
+          [
+            "CPP",
+            "#include <iostream>\nint main() { std::cout << \"ok\\n\"; return 0; }",
+          ],
+          [
+            "JAVA",
+            "public class Main { public static void main(String[] args) { System.out.println(\"ok\"); } }",
+          ],
+          ["JAVASCRIPT", "console.log('ok');"],
+        ];
+
+        for (const [language, sourceCode] of programs) {
+          const response = await studentClient.request("/api/v1/student/run", {
+            method: "POST",
+            headers: { origin: baseUrl, "content-type": "application/json" },
+            body: JSON.stringify({
+              problemId: smokeProblemId,
+              assignmentId: smokeAssignmentId,
+              language,
+              sourceCode,
+              customInput: "smoke\n",
+            }),
+          });
+          const createdRaw = await expectStatus(
+            response,
+            201,
+            `POST student run (${language})`,
+          );
+          const created = (JSON.parse(createdRaw) as JsonEnvelope<{ id: string }>).data;
+          const deadline = Date.now() + 90_000;
+          let finalStatus = "PENDING";
+          let detailRaw = "";
+          while (Date.now() < deadline) {
+            detailRaw = await expectStatus(
+              await studentClient.request(`/api/v1/student/submissions/${created.id}`),
+              200,
+              `GET student run ${created.id}`,
+            );
+            const detail = (JSON.parse(detailRaw) as JsonEnvelope<{
+              status: string;
+              isRunOnly: boolean;
+              stdout: string | null;
+            }>).data;
+            finalStatus = detail.status;
+            if (finalStatus !== "PENDING" && finalStatus !== "RUNNING") {
+              assert.equal(finalStatus, "ACCEPTED", `${language} run should be accepted`);
+              assert.equal(detail.isRunOnly, true);
+              assert.equal(detail.stdout, "ok\n");
+              break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 1_000));
+          }
+          assert.ok(
+            finalStatus !== "PENDING" && finalStatus !== "RUNNING",
+            `${language} run did not reach a terminal verdict in time`,
+          );
+          assert.ok(!detailRaw.includes(smokeHiddenInput.trim()));
+          assert.ok(!detailRaw.includes(smokeHiddenOutput.trim()));
+        }
+      });
+    }
 
     console.log("\nAdmin reset, forced password change, and session invalidation");
     await step("create throwaway student account", async () => {
@@ -1923,7 +2273,7 @@ async function main(): Promise<void> {
     await cleanupThrowawayUser(throwawayUserId, throwawayEmail);
     await cleanupSmokeTeaching(smokeAssignmentIds, smokeProblemIds);
     await cleanupSmokeDepartment(smokeDepartmentId);
-    const rateLimitUserIds = [adminId, throwawayUserId].filter(
+    const rateLimitUserIds = [adminId, studentUserId, throwawayUserId].filter(
       (id): id is string => typeof id === "string",
     );
     await clearSmokeRateLimits(
@@ -1931,6 +2281,7 @@ async function main(): Promise<void> {
       smokeIp,
       rateLimitUserIds,
     );
+    await closeSubmissionQueue();
     await prisma.$disconnect();
     await disconnectRedis();
   }

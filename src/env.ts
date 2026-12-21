@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+const positiveInt = (min: number, max: number, fallback: number) =>
+  z.coerce.number().int().min(min).max(max).default(fallback);
+
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
@@ -15,6 +18,49 @@ const envSchema = z.object({
     .max(604_800)
     .default(28_800),
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
+
+  // Judge0 CE (server/worker only; never exposed to the browser).
+  JUDGE0_URL: z.string().url("JUDGE0_URL must be a valid URL").default("http://localhost:2358"),
+  JUDGE0_AUTH_TOKEN: z
+    .preprocess(
+      (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+      z.string().min(1).optional(),
+    ),
+  JUDGE0_REQUEST_TIMEOUT_MS: positiveInt(1_000, 60_000, 15_000),
+  JUDGE0_POLL_INTERVAL_MS: positiveInt(100, 5_000, 500),
+  JUDGE0_POLL_MAX_ATTEMPTS: positiveInt(1, 600, 120),
+  JUDGE0_MAX_OUTPUT_CHARS: positiveInt(1_000, 100_000, 10_000),
+  JUDGE0_LANGUAGE_ID_PYTHON: positiveInt(1, 10_000, 71),
+  JUDGE0_LANGUAGE_ID_C: positiveInt(1, 10_000, 50),
+  JUDGE0_LANGUAGE_ID_CPP: positiveInt(1, 10_000, 54),
+  JUDGE0_LANGUAGE_ID_JAVA: positiveInt(1, 10_000, 62),
+  JUDGE0_LANGUAGE_ID_JAVASCRIPT: positiveInt(1, 10_000, 63),
+
+  // Submission queue and limits.
+  SUBMISSION_QUEUE_NAME: z
+    .string()
+    .min(1)
+    .max(120)
+    .regex(/^[A-Za-z0-9_-]+$/, "SUBMISSION_QUEUE_NAME contains invalid characters")
+    .default("code-submissions"),
+  SUBMISSION_QUEUE_PREFIX: z
+    .string()
+    .min(1)
+    .max(80)
+    .regex(/^[A-Za-z0-9_-]+$/, "SUBMISSION_QUEUE_PREFIX contains invalid characters")
+    .default("college-code-hub"),
+  SUBMISSION_MAX_SOURCE_CHARS: positiveInt(1_000, 200_000, 65_536),
+  SUBMISSION_MAX_CUSTOM_INPUT_CHARS: positiveInt(100, 100_000, 10_000),
+  SUBMISSION_RUN_RATE_LIMIT: positiveInt(1, 1_000, 10),
+  SUBMISSION_RUN_RATE_WINDOW_SECONDS: positiveInt(1, 3_600, 60),
+  SUBMISSION_SUBMIT_RATE_LIMIT: positiveInt(1, 1_000, 5),
+  SUBMISSION_SUBMIT_RATE_WINDOW_SECONDS: positiveInt(1, 3_600, 60),
+  SUBMISSION_JOB_ATTEMPTS: positiveInt(1, 10, 3),
+  SUBMISSION_JOB_BACKOFF_MS: positiveInt(100, 60_000, 2_000),
+  SUBMISSION_ENQUEUE_TIMEOUT_MS: positiveInt(500, 60_000, 5_000),
+  SUBMISSION_STUCK_TIMEOUT_MS: positiveInt(30_000, 3_600_000, 600_000),
+  SUBMISSION_WORKER_CONCURRENCY: positiveInt(1, 50, 4),
+  SUBMISSION_SWEEP_INTERVAL_MS: positiveInt(5_000, 3_600_000, 60_000),
 });
 
 export type AppEnv = z.infer<typeof envSchema>;
