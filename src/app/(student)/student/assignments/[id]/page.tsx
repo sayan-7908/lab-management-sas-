@@ -1,13 +1,14 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { CalendarClock, ClipboardList } from "lucide-react";
+import { Award, CalendarClock, ClipboardList } from "lucide-react";
 import { BackLink } from "@/components/admin/back-link";
 import { DetailList } from "@/components/shared/detail-list";
 import { EmptyState } from "@/components/shared/empty-state";
 import { PageHeader } from "@/components/shared/page-header";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { StudentProfileMissingNotice } from "@/components/student/student-notices";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -133,10 +134,141 @@ export default async function StudentAssignmentDetailPage({
                   label: "Instructions",
                   value: assignment.instructions || "No extra instructions",
                 },
+                {
+                  label: "Question completion",
+                  value: `${assignment.questionCompletion.accepted} accepted · ${assignment.questionCompletion.attempted} attempted of ${assignment.questionCompletion.total} question${
+                    assignment.questionCompletion.total === 1 ? "" : "s"
+                  }`,
+                },
+                {
+                  label: "Evaluation",
+                  value: assignment.evaluation
+                    ? assignment.evaluation.marksVisible
+                      ? "Finalized — marks and feedback available"
+                      : "In progress — marks and feedback hidden until finalized"
+                    : "No evaluation record yet",
+                },
               ]}
             />
           </CardContent>
         </Card>
+
+        {assignment.evaluation && !assignment.evaluation.marksVisible && (
+          <Alert variant="info">
+            <AlertDescription>
+              Your evaluation for this assignment is{" "}
+              {assignment.evaluation.status === "NEEDS_REVIEW"
+                ? "under teacher review"
+                : "awaiting evaluation"}
+              . Marks, per-question scores, and feedback will appear here once
+              your teacher finalizes it.
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {assignment.evaluation?.marksVisible && (
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-1.5">
+                  <CardTitle className="flex items-center gap-2">
+                    <Award className="size-4 text-primary" />
+                    Your evaluation
+                  </CardTitle>
+                  <CardDescription>
+                    Finalized marks, feedback, and grade history for your own
+                    submission.
+                  </CardDescription>
+                </div>
+                <Badge variant="success">
+                  {assignment.evaluation.finalScore} /{" "}
+                  {assignment.evaluation.totalPoints}
+                  {assignment.evaluation.percentage !== null
+                    ? ` (${assignment.evaluation.percentage}%)`
+                    : ""}
+                </Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <DetailList
+                items={[
+                  {
+                    label: "Final marks",
+                    value: `${assignment.evaluation.finalScore} / ${assignment.evaluation.totalPoints} (${assignment.evaluation.percentage}%)`,
+                  },
+                  {
+                    label: "Automatic marks",
+                    value: `${assignment.evaluation.autoScore} / ${assignment.evaluation.totalPoints}`,
+                  },
+                  {
+                    label: "Grading method",
+                    value:
+                      assignment.evaluation.gradingMethod === "MANUAL"
+                        ? "Includes manual marks adjustment"
+                        : "Automatic grading",
+                  },
+                  {
+                    label: "Late submission",
+                    value: assignment.evaluation.isLate ? "Yes" : "No",
+                  },
+                  {
+                    label: "Finalized by",
+                    value: assignment.evaluation.gradedByName || "—",
+                  },
+                  {
+                    label: "Finalized at",
+                    value: formatDateTime(assignment.evaluation.finalizedAt),
+                  },
+                  {
+                    label: "Feedback",
+                    value:
+                      assignment.evaluation.feedback || "No feedback provided",
+                  },
+                ]}
+              />
+              {assignment.evaluation.history.length > 0 && (
+                <div>
+                  <p className="mb-2 text-xs font-medium text-muted-foreground">
+                    Grade history
+                  </p>
+                  <div className="divide-y rounded-lg border">
+                    {assignment.evaluation.history.map((entry, index) => (
+                      <div
+                        key={`${entry.type}-${index}-${entry.at}`}
+                        className="flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs"
+                      >
+                        <span className="flex items-center gap-2">
+                          <Badge
+                            variant={
+                              entry.type === "AUTO" ? "info" : "warning"
+                            }
+                          >
+                            {entry.type === "AUTO" ? "Automatic" : "Manual"}
+                          </Badge>
+                          <span className="text-foreground tabular-nums">
+                            {"previousScore" in entry &&
+                            entry.previousScore !== undefined
+                              ? `${entry.previousScore} → ${entry.score}`
+                              : `${entry.score}`}{" "}
+                            marks
+                          </span>
+                        </span>
+                        <span className="text-muted-foreground">
+                          {formatDateTime(entry.at)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <Button asChild size="sm" variant="outline">
+                <Link href={`/student/grades/${assignment.id}`}>
+                  Open full evaluation
+                </Link>
+              </Button>
+            </CardContent>
+          </Card>
+        )}
 
         <div className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-2">
@@ -180,11 +312,7 @@ export default async function StudentAssignmentDetailPage({
                       </CardTitle>
                       <div className="flex flex-wrap items-center gap-2">
                         <StatusBadge status={question.problem.difficulty} />
-                        {question.progress ? (
-                          <StatusBadge status={question.progress.status} />
-                        ) : (
-                          <Badge variant="muted">Not attempted</Badge>
-                        )}
+                        <StatusBadge status={question.completion.status} />
                       </div>
                     </div>
                     <CardDescription>
@@ -210,13 +338,28 @@ export default async function StudentAssignmentDetailPage({
                         {question.problem.hiddenTestCount} hidden test
                         {question.problem.hiddenTestCount === 1 ? "" : "s"}
                       </span>
-                      {question.progress && (
-                        <span>
-                          Attempts: {question.progress.attempts} · Accepted:{" "}
-                          {question.progress.acceptedCount}
-                        </span>
-                      )}
+                      <span>
+                        Attempts: {question.completion.attempts} · Accepted:{" "}
+                        {question.completion.acceptedAttempts}
+                      </span>
                     </div>
+                    {question.evaluation?.marksVisible && (
+                      <div className="rounded-md border bg-muted/30 p-3 text-xs text-muted-foreground">
+                        <p className="font-medium text-foreground">
+                          Marks: {question.evaluation.finalScore} /{" "}
+                          {question.points}
+                          {question.evaluation.adjusted &&
+                          question.evaluation.autoScore !== null
+                            ? ` (automatic ${question.evaluation.autoScore})`
+                            : ""}
+                        </p>
+                        {question.evaluation.feedback && (
+                          <p className="mt-1 whitespace-pre-wrap">
+                            {question.evaluation.feedback}
+                          </p>
+                        )}
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-center gap-2">
                       <Button asChild size="sm">
                         <Link
@@ -230,6 +373,15 @@ export default async function StudentAssignmentDetailPage({
                           Practice mode
                         </Link>
                       </Button>
+                      {question.completion.latestSubmission && (
+                        <Button asChild size="sm" variant="ghost">
+                          <Link
+                            href={`/student/submissions/${question.completion.latestSubmission.id}`}
+                          >
+                            Latest submission
+                          </Link>
+                        </Button>
+                      )}
                     </div>
                   </CardContent>
                 </Card>

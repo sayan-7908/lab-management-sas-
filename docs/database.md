@@ -1,6 +1,6 @@
 # College Code Hub — Database Design
 
-> Status: **Phase 4 subset implemented** in `prisma/schema.prisma` through migrations `prisma/migrations/20261219084629_init_phase1`, `prisma/migrations/20261219102838_phase2_lab_management`, `prisma/migrations/20261219110432_phase3_assignments_and_problems`, and `prisma/migrations/20261220120000_phase4_submissions_and_progress`. The live schema covers the Phase 1 models (`User`, `Student`, `Teacher`, `Department`, `AcademicSession`, `Semester`, `Batch`, `Course`, `Lab`, `TeacherLabAssignment`, `AuditLog`, `SystemSetting`), the Phase 2 models (`LabBatch`, `LabEnrollment`, `LabSchedule`, `Announcement`), the Phase 3 models (`Assignment`, `AssignmentBatch`, `AssignmentQuestion`, `Problem`, `ProblemTemplate`, `TestCase`), and the Phase 4 models (`Submission`, `SubmissionResult`, `StudentProgress`) with their enums (`Difficulty`, `Language`, `ProblemStatus`, `ProblemVisibility`, `AssignmentStatus`, `SubmissionStatus`). The remaining models and enums in this document are the approved design for Phases 5–6 and will be added through committed migrations when those phases begin.
+> Status: **Phases 1–5 implemented** in `prisma/schema.prisma` through the five committed migrations (`20261219084629_init_phase1`, `20261219102838_phase2_lab_management`, `20261219110432_phase3_assignments_and_problems`, `20261220120000_phase4_submissions_and_progress`, and `20261222120000_phase5_grading_and_evaluation`). The live schema covers the Phase 1 models (`User`, `Student`, `Teacher`, `Department`, `AcademicSession`, `Semester`, `Batch`, `Course`, `Lab`, `TeacherLabAssignment`, `AuditLog`, `SystemSetting`), the Phase 2 models (`LabBatch`, `LabEnrollment`, `LabSchedule`, `Announcement`), the Phase 3 models (`Assignment`, `AssignmentBatch`, `AssignmentQuestion`, `Problem`, `ProblemTemplate`, `TestCase`), the Phase 4 models (`Submission`, `SubmissionResult`, `StudentProgress`), and the Phase 5 models (`AssignmentGrade`, `QuestionGrade`, `MarksAdjustment`) with their enums (`Difficulty`, `Language`, `ProblemStatus`, `ProblemVisibility`, `AssignmentStatus`, `SubmissionStatus`, `GradeStatus`). The remaining models and enums in this document (`Leaderboard`, `Notification`, and their enums) are the approved design for Phases 6–7 and will be added through committed migrations when those phases begin.
 
 ## 1. Conventions
 
@@ -529,47 +529,52 @@ Index: `(studentId, status)`.
 | Field | Type | Constraints |
 |---|---|---|
 | id | UUID | PK |
-| assignmentId | UUID | FK Assignment |
-| studentId | UUID | FK Student |
-| autoScore | int | default 0 |
-| finalScore | int | default 0 |
+| assignmentId | UUID | FK Assignment, Restrict |
+| studentId | UUID | FK Student, Restrict |
+| autoScore | int | default 0, non-negative |
+| finalScore | int | default 0, non-negative |
 | feedback | text? | teacher feedback |
-| status | GradeStatus | default PENDING |
+| status | GradeStatus | default `PENDING` |
 | isLate | boolean | default false |
-| gradedById | UUID? | FK User |
+| gradedById | UUID? | FK User, SetNull |
 | finalizedAt | datetime? | optional |
+| createdAt / updatedAt | datetime | timestamps |
 
-Unique: `(assignmentId, studentId)`.
+Unique: `(assignmentId, studentId)`. Indexes: `(assignmentId, status)`, `(studentId, status)`, `gradedById`.
+
+`autoScore` is derived from accepted submissions and the late policy; `finalScore` is the effective score after any audited manual adjustment. A SQL check requires `REVIEWED` rows to have both `finalizedAt` and `gradedById`.
 
 #### QuestionGrade
 
 | Field | Type | Constraints |
 |---|---|---|
 | id | UUID | PK |
-| assignmentGradeId | UUID | FK AssignmentGrade |
-| assignmentQuestionId | UUID | FK AssignmentQuestion |
-| autoScore | int | default 0 |
-| finalScore | int | default 0 |
+| assignmentGradeId | UUID | FK AssignmentGrade, Cascade |
+| assignmentQuestionId | UUID | FK AssignmentQuestion, Restrict |
+| autoScore | int | default 0, non-negative |
+| finalScore | int | default 0, non-negative |
 | feedback | text? | optional |
-| acceptedSubmissionId | UUID? | FK Submission |
-| evaluatedAt | datetime | required |
+| acceptedSubmissionId | UUID? | FK Submission, SetNull |
+| evaluatedAt | datetime | default now |
 
-Unique: `(assignmentGradeId, assignmentQuestionId)`.
+Unique: `(assignmentGradeId, assignmentQuestionId)`. Indexes: `assignmentQuestionId`, `acceptedSubmissionId`.
+
+`acceptedSubmissionId` identifies the accepted non-run-only submission that earned automatic credit.
 
 #### MarksAdjustment
 
 | Field | Type | Constraints |
 |---|---|---|
 | id | UUID | PK |
-| assignmentGradeId | UUID? | FK AssignmentGrade |
-| questionGradeId | UUID? | FK QuestionGrade |
-| previousScore | int | required |
-| newScore | int | required |
-| reason | text | required |
-| adjustedById | UUID | FK User |
+| assignmentGradeId | UUID? | FK AssignmentGrade, Restrict |
+| questionGradeId | UUID? | FK QuestionGrade, Restrict |
+| previousScore | int | required, non-negative |
+| newScore | int | required, non-negative |
+| reason | text | required, trimmed length >= 5 |
+| adjustedById | UUID | FK User, Restrict |
 | createdAt | datetime | default now |
 
-A SQL check constraint requires exactly one of `assignmentGradeId` and `questionGradeId` to be non-null.
+Append-only manual mark history. A SQL check constraint requires exactly one of `assignmentGradeId` and `questionGradeId` to be non-null, and indexes cover `(assignmentGradeId, createdAt)`, `(questionGradeId, createdAt)`, and `(adjustedById, createdAt)`.
 
 ### Engagement, ranking, and system
 
@@ -705,12 +710,20 @@ Implemented in the Phase 4 migration (`20261220120000_phase4_submissions_and_pro
 - `SubmissionResult` rows cascade-delete with their submission; submissions and progress reference students/problems with `Restrict` to preserve academic history. `bestSubmissionId` is `SetNull` on submission deletion.
 - Service/worker rules exclude run-only executions from progress, update `StudentProgress` only for graded submissions, preserve `SOLVED` after a later failure, and never store stdout/stderr for hidden test results.
 
+Implemented in the Phase 5 migration (`20261222120000_phase5_grading_and_evaluation`):
+
+- `AssignmentGrade_assignmentId_studentId_key` makes one grade row per assignment/student, and `QuestionGrade_assignmentGradeId_assignmentQuestionId_key` makes one question grade per grade/assignment question.
+- `AssignmentGrade_scores_nonnegative_check`, `QuestionGrade_scores_nonnegative_check`, and `MarksAdjustment_scores_nonnegative_check` require non-negative automatic, final, previous, and new scores.
+- `AssignmentGrade_finalized_check` requires `REVIEWED` grades to have both `finalizedAt` and `gradedById` set.
+- `MarksAdjustment_target_check` requires exactly one of `assignmentGradeId` and `questionGradeId`, and `MarksAdjustment_reason_check` requires a trimmed reason of at least five characters.
+- `AssignmentGrade` and `QuestionGrade` cascade only from `AssignmentGrade` to `QuestionGrade` and use `Restrict` against assignments/students/users to preserve academic history; `gradedById` and `acceptedSubmissionId` are `SetNull` on referenced-user/submission removal. `MarksAdjustment` is append-only and references grades/users with `Restrict`.
+- Service/worker rules calculate question credit from accepted non-run-only assignment submissions, apply late penalties, serialize recalculation with advisory locks, lock `REVIEWED` grades against teacher changes, and require audited super-admin overrides.
+
 Remaining approved design (later phases):
 
-- `AssignmentGrade` is unique per assignment/student.
-- `QuestionGrade` is unique per grade/assignment question.
-- All foreign keys use `Restrict` by default where historical academic data must survive. Cascades are limited to genuinely owned transient data such as submission results.
+- All foreign keys use `Restrict` by default where historical academic data must survive. Cascades are limited to genuinely owned transient data such as submission results and question grades inside an assignment grade.
 - Soft deletion applies to users, labs, and content where audit/history must remain intact.
+- `Leaderboard` and `Notification` models plus notification reminders and leaderboard snapshots arrive in Phase 6.
 
 ## 6. Data Lifecycle
 
@@ -719,12 +732,15 @@ Remaining approved design (later phases):
 - **Archiving a lab:** set status `ARCHIVED`; prevent new assignments/enrollments; preserve history.
 - **Deleting a problem/question:** allowed only while unused and in draft; otherwise archive. Published assignment content is immutable except for audited super-admin override.
 - **Dropping an enrollment:** set status `DROPPED`; block new assignment submissions; retain historical submissions/grades.
-- **Grade adjustments:** never overwrite audit history. Each adjustment writes a `MarksAdjustment` row and an `AuditLog` row.
-- **Run/submit execution:** the web service creates `PENDING` submissions and enqueues only the submission ID; the worker claims `PENDING → RUNNING` with `startedAt`, stores results/verdict and `completedAt`, and updates `StudentProgress` only for graded submissions (Run-only rows are excluded). Hidden result rows store no stdout/stderr; stale `RUNNING` rows are marked `SYSTEM_ERROR`.
+- **Grade adjustments:** never overwrite audit history. Each assignment or question mark change is validated against the assignment/question maximum, writes an append-only `MarksAdjustment` row and an `AuditLog` row with previous/updated marks, reason, override reason if any, actor, and timestamp, and moves non-finalized grades to `NEEDS_REVIEW`.
+- **Automatic grading and recalculation:** accepted non-run-only submissions linked to an assignment question earn credit when the judge worker completes them; an accepted submission submitted after `dueAt` earns `floor(points * (100 - latePenaltyPercent) / 100)` only when `allowLateSubmission` is true, otherwise zero. `AssignmentGrade.autoScore` is the sum of question `autoScore`; question `finalScore` keeps the latest question adjustment or falls back to `autoScore`, and assignment `finalScore` keeps the latest assignment adjustment or falls back to the sum of question `finalScore`s. Recalculation runs inside the verdict transaction and after deadline/late-policy/question changes, preserves `NEEDS_REVIEW`, and skips `REVIEWED` grades unless an audited super-admin override explicitly recalculates them.
+- **Finalization and override:** finalization sets `REVIEWED`, `gradedById`, and `finalizedAt`. Teacher mutations on a finalized grade return `409 GRADE_FINALIZED`; only Super Admin overrides with an `overrideReason` (minimum 5 trimmed characters) may adjust marks/feedback, change finalization, or recalculate finalized grades, and each writes a `GRADE_OVERRIDE_*` audit entry. Removing an assignment question with submissions or `QuestionGrade` rows returns `409 QUESTION_HAS_GRADES`.
+- **Student evaluation visibility:** student grade APIs/pages return only the authenticated student's own grade for a published assignment targeted to their active lab enrollment. Marks, per-question scores, and feedback remain hidden until `REVIEWED`; even after finalization, adjustment reasons and actor IDs are never exposed, and history entries contain only score/previous score/timestamp and automatic vs manual type.
+- **Run/submit execution:** the web service creates `PENDING` submissions and enqueues only the submission ID; the worker claims `PENDING → RUNNING` with `startedAt`, stores results/verdict and `completedAt`, updates `StudentProgress` only for graded submissions (Run-only rows are excluded), and recalculates assignment grades for graded assignment-linked submissions. Hidden result rows store no stdout/stderr; stale `RUNNING` rows are marked `SYSTEM_ERROR`.
 
 ## 7. Seed Strategy
 
-### Implemented seed (Phases 1–4)
+### Implemented seed (Phases 1–5)
 
 `prisma/seed.ts` is idempotent, environment-driven, prints no passwords, and refuses to run when `NODE_ENV=production` unless `ALLOW_PRODUCTION_SEED=true`. It creates or updates:
 
@@ -736,7 +752,7 @@ Remaining approved design (later phases):
 - Phase 3/4 coding content: published problem `Sum of Digits` (Python, C, C++, Java, and JavaScript starter templates plus visible and hidden tests), draft problem `Reverse a String`, and published whole-lab assignment `Loops and Number Basics` due 2027-01-15.
 - Minimal college system settings (`college.name`, `college.timezone`, `college.academicSession`).
 
-No fake submissions or `StudentProgress` rows are seeded; those are created only by real runs/submissions through the worker. Existing account passwords are preserved when the seed is re-run.
+No fake submissions, `StudentProgress`, `AssignmentGrade`, `QuestionGrade`, or `MarksAdjustment` rows are seeded; those are created only by real runs/submissions through the worker and authorized grading actions. Existing account passwords are preserved when the seed is re-run.
 
 ### Later phases
 

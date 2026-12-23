@@ -123,6 +123,16 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   TEST_CASE_OVERRIDE_UPDATED: "Test case updated by override",
   TEST_CASE_OVERRIDE_DELETED: "Test case deleted by override",
   TEST_CASES_OVERRIDE_REORDERED: "Test cases reordered by override",
+  GRADE_MARKS_ADJUSTED: "Grade marks adjusted",
+  GRADE_OVERRIDE_MARKS_ADJUSTED: "Grade marks adjusted by override",
+  GRADE_FEEDBACK_UPDATED: "Grade feedback updated",
+  GRADE_OVERRIDE_FEEDBACK_UPDATED: "Grade feedback updated by override",
+  GRADE_FINALIZED: "Grade finalized",
+  GRADE_OVERRIDE_FINALIZATION_UPDATED: "Finalized grade updated by override",
+  GRADE_RECALCULATED: "Grade recalculated",
+  GRADE_OVERRIDE_RECALCULATED: "Grade recalculated by override",
+  ASSIGNMENT_RESULTS_EXPORTED: "Assignment results exported",
+  LAB_PERFORMANCE_EXPORTED: "Lab performance exported",
 };
 
 export function formatAuditAction(action: string): string {

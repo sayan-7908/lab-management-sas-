@@ -34,6 +34,11 @@ const STATUS_STYLES: Record<
   SYSTEM_ERROR: { label: "System error", variant: "warning" },
   SOLVED: { label: "Solved", variant: "success" },
   ATTEMPTED: { label: "Attempted", variant: "warning" },
+  NOT_STARTED: { label: "Not started", variant: "muted" },
+  NOT_SUBMITTED: { label: "Not submitted", variant: "muted" },
+  AUTO_GRADED: { label: "Auto graded", variant: "info" },
+  NEEDS_REVIEW: { label: "Needs review", variant: "warning" },
+  REVIEWED: { label: "Reviewed", variant: "success" },
 };
 
 export function StatusBadge({ status }: { status: string }) {

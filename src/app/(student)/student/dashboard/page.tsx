@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import {
   Activity,
+  Award,
   CalendarClock,
   CircleCheck,
   ClipboardList,
@@ -29,6 +30,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import {
+  formatDateOnly,
   formatDateTime,
   formatDifficulty,
   formatLanguage,
@@ -87,6 +89,12 @@ export default async function StudentDashboardPage() {
               <Link href="/student/problems">
                 <Code2 className="size-4" />
                 Problem bank
+              </Link>
+            </Button>
+            <Button asChild size="sm" variant="outline">
+              <Link href="/student/grades">
+                <Award className="size-4" />
+                My grades
               </Link>
             </Button>
             <Button asChild size="sm">
@@ -227,6 +235,105 @@ export default async function StudentDashboardPage() {
             </CardContent>
           </Card>
         </div>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Activity className="size-4 text-primary" />
+              Daily activity
+            </CardTitle>
+            <CardDescription>
+              Graded submissions and accepted results per day over the last 14
+              days (college timezone). Custom runs are excluded.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {data.dailyActivity.length === 0 ? (
+              <EmptyState
+                icon={Activity}
+                title="No activity yet"
+                description="Submit solutions to problems and your daily submission and acceptance progress will appear here."
+              />
+            ) : (
+              (() => {
+                const maxDaily = Math.max(
+                  1,
+                  ...data.dailyActivity.map((entry) => entry.submissions),
+                );
+                const totalDailySubmissions = data.dailyActivity.reduce(
+                  (sum, entry) => sum + entry.submissions,
+                  0,
+                );
+                const totalDailyAccepted = data.dailyActivity.reduce(
+                  (sum, entry) => sum + entry.accepted,
+                  0,
+                );
+                return (
+                  <div className="space-y-3">
+                    <div className="flex h-28 items-end gap-1.5">
+                      {data.dailyActivity.map((entry) => {
+                        const submissionHeight =
+                          (entry.submissions / maxDaily) * 96;
+                        const acceptedHeight =
+                          (entry.accepted / maxDaily) * 96;
+                        return (
+                          <div
+                            key={entry.date}
+                            className="group flex h-full flex-1 flex-col items-center justify-end gap-1"
+                            title={`${formatDateOnly(entry.date)}: ${entry.submissions} submission${
+                              entry.submissions === 1 ? "" : "s"
+                            }, ${entry.accepted} accepted`}
+                          >
+                            <div className="relative flex h-24 w-full items-end justify-center rounded-sm bg-muted/30">
+                              {entry.submissions > 0 && (
+                                <div
+                                  className="w-full rounded-sm bg-primary/70 transition-colors group-hover:bg-primary"
+                                  style={{
+                                    height: `${Math.max(3, submissionHeight)}px`,
+                                  }}
+                                />
+                              )}
+                              {entry.accepted > 0 && (
+                                <div
+                                  className="absolute bottom-0 left-1/2 w-1/2 -translate-x-1/2 rounded-sm bg-emerald-500/80"
+                                  style={{
+                                    height: `${Math.max(3, acceptedHeight)}px`,
+                                  }}
+                                />
+                              )}
+                            </div>
+                            <span className="text-[10px] text-muted-foreground tabular-nums">
+                              {entry.date.slice(8)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-4">
+                        <span className="flex items-center gap-1.5">
+                          <span className="size-2.5 rounded-sm bg-primary/70" />
+                          Submissions ({totalDailySubmissions})
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <span className="size-2.5 rounded-sm bg-emerald-500/80" />
+                          Accepted ({totalDailyAccepted})
+                        </span>
+                      </div>
+                      <span>
+                        {formatDateOnly(data.dailyActivity[0]?.date)} –{" "}
+                        {formatDateOnly(
+                          data.dailyActivity[data.dailyActivity.length - 1]
+                            ?.date,
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()
+            )}
+          </CardContent>
+        </Card>
 
         <div className="grid gap-6 lg:grid-cols-2">
           <Card>

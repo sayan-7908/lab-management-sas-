@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import {
+  Award,
   BookOpen,
   CalendarClock,
   ClipboardList,
@@ -352,8 +353,8 @@ export default async function TeacherDashboardPage() {
                   Submissions and evaluation
                 </CardTitle>
                 <CardDescription>
-                  Student submissions and grading will connect to this workspace
-                  in later phases.
+                  Live submission review, evaluation backlog, completion, and
+                  performance for your assigned lab.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -362,13 +363,49 @@ export default async function TeacherDashboardPage() {
                   <AlertDescription>{data.submissions.note}</AlertDescription>
                 </Alert>
                 <div className="grid gap-3 sm:grid-cols-3">
-                  <UnavailableMetric label="Pending evaluation" />
-                  <UnavailableMetric label="Completion rate" />
-                  <UnavailableMetric label="Average performance" />
+                  <LiveMetric
+                    label="Pending evaluation"
+                    value={
+                      data.submissions.available
+                        ? String(data.submissions.pendingEvaluation)
+                        : "—"
+                    }
+                  />
+                  <LiveMetric
+                    label="Completion rate"
+                    value={
+                      data.submissions.available
+                        ? `${data.submissions.completionRate}%`
+                        : "—"
+                    }
+                  />
+                  <LiveMetric
+                    label="Average performance"
+                    value={
+                      data.submissions.available &&
+                      data.submissions.averagePerformance !== null
+                        ? `${data.submissions.averagePerformance}%`
+                        : "—"
+                    }
+                  />
                 </div>
-                <Button asChild size="sm" variant="outline">
-                  <Link href="/teacher/submissions">View submission readiness</Link>
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button asChild size="sm" variant="outline">
+                    <Link href="/teacher/submissions">
+                      <SquareTerminal className="size-4" />
+                      Review submissions
+                    </Link>
+                  </Button>
+                  <Button asChild size="sm" variant="outline">
+                    <Link href="/teacher/grades">
+                      <Award className="size-4" />
+                      Gradebook
+                    </Link>
+                  </Button>
+                  <Button asChild size="sm" variant="outline">
+                    <Link href="/teacher/analytics">Analytics</Link>
+                  </Button>
+                </div>
               </CardContent>
             </Card>
           </div>
@@ -429,13 +466,15 @@ function FacultyProfileCard({
   );
 }
 
-function UnavailableMetric({ label }: { label: string }) {
+function LiveMetric({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-lg border border-dashed bg-muted/20 px-3 py-2.5">
+    <div className="rounded-lg border bg-muted/20 px-3 py-2.5">
       <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
         {label}
       </p>
-      <p className="mt-1 text-sm font-medium text-muted-foreground">Not available yet</p>
+      <p className="mt-1 text-sm font-medium text-foreground tabular-nums">
+        {value}
+      </p>
     </div>
   );
 }

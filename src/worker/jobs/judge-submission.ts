@@ -8,6 +8,7 @@ import {
   type Judge0ExecutionResult,
 } from "@/server/judge0/client";
 import { aggregateSubmissionVerdict } from "@/server/judge0/verdicts";
+import { recalculateAssignmentGradeTx } from "@/server/services/grading/engine";
 import { logger } from "@/server/observability/logger";
 
 export interface ProcessJudgeSubmissionOptions {
@@ -109,6 +110,7 @@ export async function processJudgeSubmission(
       id: true,
       studentId: true,
       problemId: true,
+      assignmentQuestionId: true,
       language: true,
       sourceCode: true,
       customInput: true,
@@ -323,6 +325,24 @@ export async function processJudgeSubmission(
           ...result,
         })),
       });
+
+      if (
+        !submission.isRunOnly &&
+        submission.assignmentQuestionId !== null
+      ) {
+        const assignmentQuestion = await tx.assignmentQuestion.findUnique({
+          where: { id: submission.assignmentQuestionId },
+          select: { assignmentId: true },
+        });
+        if (assignmentQuestion) {
+          await recalculateAssignmentGradeTx(
+            tx,
+            assignmentQuestion.assignmentId,
+            submission.studentId,
+            { now: completedAt },
+          );
+        }
+      }
 
       if (!submission.isRunOnly) {
         await tx.studentProgress.upsert({

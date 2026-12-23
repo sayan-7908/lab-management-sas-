@@ -156,6 +156,8 @@ Verification summary:
 
 ## Phase 5 — Automatic Grading, Assignment Evaluation, and Progress
 
+**Status:** Complete — verified locally 2026-12-23; live Docker/Judge0 CE validation remains pending on a native Linux Docker host.
+
 **Goal:** Assignment submissions become trustworthy scores with an auditable evaluation workflow.
 
 Deliverables:
@@ -177,6 +179,17 @@ Acceptance criteria:
 - Every manual adjustment is attributable and auditable.
 - Late submissions follow the assignment’s configured policy.
 - A student can never modify marks or see another student’s grade.
+
+Verification summary:
+
+- `npm run typecheck` and `npm run lint` pass cleanly; Prisma schema validates and all five migrations are applied (`20261222120000_phase5_grading_and_evaluation` adds `GradeStatus`, `AssignmentGrade`, `QuestionGrade`, and append-only `MarksAdjustment` with uniqueness, non-negative score, target XOR, finalized-grade, and trimmed-reason checks).
+- Unit tests pass: 20 files / 194 tests. Integration tests pass: 23 files passed / 1 skipped (24 files), 105 tests passed / 2 skipped (107 tests) against PostgreSQL with the live Redis/BullMQ suite skipping unless `LIVE_BULLMQ_REDIS_URL` is set. Production build (`npm run build`) passes.
+- Seed runs idempotently and seeds no fake submissions, progress, grades, or adjustments. Teacher submission review, gradebook, analytics, and CSV/PDF export pages/APIs are backed by PostgreSQL and scoped to the active lab; cross-lab resources and cross-student comparisons return `404`.
+- Automatic grading uses accepted non-run-only assignment submissions, prefers the earliest on-time accepted submission, applies `floor(points × (100 − latePenaltyPercent) / 100)` for late accepted submissions only when late submission is allowed, and fails question removal with `409 QUESTION_HAS_GRADES` when grades/submissions exist. Recalculation runs in the judge verdict transaction and after deadline/late-policy/question changes under advisory locks, preserving `REVIEWED` grades unless an audited Super Admin override is used.
+- Manual marks adjustments are append-only `MarksAdjustment` rows with required reasons and matching `AuditLog` entries containing previous/updated marks, reason, actor, and timestamp; finalized teacher changes fail with `409 GRADE_FINALIZED`, while audited Super Admin overrides require `overrideReason`. Grading mutations enforce same-origin/JSON, Zod/UUID validation, and per-actor rate limits with `Retry-After`.
+- Student evaluation pages/APIs expose only the authenticated student’s own targeted published assignment records; marks, question scores, and feedback stay hidden until `REVIEWED`, and internal adjustment reasons/actor IDs are never projected. Analysis and exports are DB-backed and lab-scoped, with CSV UTF-8 BOM/formula protection and a dependency-free Helvetica PDF generator.
+- HTTP smoke test (`npm run smoke`) passes 38 checks against the production build, covering Phase 5 teacher review/recalculate/adjust/feedback/finalize/export, finalized-grade lock, audited Super Admin override, student own-record privacy and hidden-test/internal-note redaction, and throwaway Phase 5 cleanup. Local Redis 3.0.504 on `127.0.0.1:6379` satisfied health; live Docker/Compose and Judge0 CE runtime validation remain pending on a native Linux Docker host (partial Windows/WSL2 evidence in [`docker-verification.md`](docker-verification.md)).
+- Remaining infrastructure dependency: native Linux Docker host for full Compose stack startup, Judge0 CE Isolate execution, and five-language Run/Submit verification. Phase 6 has not started and awaits explicit approval.
 
 ## Phase 6 — Leaderboards, Analytics, Notifications, Search, and Reports
 

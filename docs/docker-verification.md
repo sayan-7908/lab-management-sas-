@@ -1,12 +1,18 @@
 # Docker Deployment and Verification Guide (Phase 4)
 
-> **Status: guide prepared, not yet executed.** The Phase 4 Compose files,
-> Dockerfiles, and environment template were reviewed and hardened, and this
-> guide was written in an environment without Docker, Podman, WSL, or
-> virtualization. Docker image builds, Compose startup, container health
-> checks, and real Judge0 CE execution (Python, C, C++, Java, JavaScript)
-> remain **unverified** and must be run on a Docker-capable Linux host before
-> treating the deployment as validated. This guide does not start Phase 5.
+> **Status: partially executed on Windows 11 + WSL2 Docker Desktop (updated 2026-12-22).**
+> The application images were built and the application tier (PostgreSQL,
+> Redis, migrations, seed data, web, worker) was verified. Judge0 CE 1.13.1
+> server and worker were started for API and Isolate checks:
+> authentication, version, configuration, language IDs, network isolation,
+> privilege boundaries, and `enable_network` rejection passed. Live execution
+> is **BLOCKED**: Isolate cannot create its cgroup or `/box` workspace under
+> WSL2, and a direct Python submission ended in `13 Internal Error`. The
+> five-language Run/Submit matrix, graded progress, execution-limit, and
+> worker-recovery checks were not completed and require a native Linux Docker
+> host. The Judge0 server/worker containers were stopped after evidence
+> capture; no container, volume, or data was removed. This guide does not
+> start Phase 5.
 
 This guide is the repeatable deployment and verification runbook for the full
 Phase 4 stack. It covers:
@@ -21,8 +27,28 @@ Phase 4 stack. It covers:
    rate/source limits, and worker recovery.
 8. Cleanup, troubleshooting, and a verification record to complete on the host.
 
-Every result below is an **expected** result, not a claim that it has already
-passed.
+The commands below remain the repeatable runbook. Section 11 records the actual
+2026-12-21 and 2026-12-22 results: application-tier checks that passed, Judge0
+API/security checks that passed, the WSL2 Isolate blocker, checks left unrun,
+and the native-Linux-only checks. Any result not recorded as **PASS** is not a
+claim of verification.
+
+## Current verification snapshot (2026-12-22)
+
+| Area | Actual status | Evidence / limitation |
+| --- | --- | --- |
+| Compose configuration and application images | **PASS** | `docker compose config -q` exited `0`; expected 9 services; `web`, `worker`, and `migrate` images are present and in use. |
+| Application dependencies | **PASS** | `postgres`, `redis`, `judge0-db`, and `judge0-redis` are running and healthy. |
+| Prisma migrations | **PASS** | `migrate` exited `0`; all four migrations are recorded as finished in `_prisma_migrations`. |
+| Web health and access controls | **PASS** | `/api/v1/health` returned `200` with database and Redis `up`; `/login` returned `200`; unauthenticated `/api/v1/student/dashboard` returned `401`. |
+| Submission worker startup | **PASS** | Worker logs show `worker.started` with queue `code-submissions` and concurrency `4`; container runs as non-root `worker`. |
+| Optional development seed | **PASS** | Seed data is present: `3` users, `2` problems, `6` problem templates, `4` test cases (`2` hidden), and `1` assignment. The database has `0` `SubmissionResult` and `0` `StudentProgress` rows. |
+| Judge0 CE API, authentication, configuration, and languages | **PASS** | `judge0/judge0:1.13.1` was started for verification; unauthenticated `/version` returned `401`; authenticated `/version` returned `200` `1.13.1`; `/config_info` matched network/callback/limit bounds; all five configured language IDs were present and unarchived. |
+| Judge0 CE worker statistics | **FAIL** | `/workers` returned queue `1.13.1` with `available: 0, idle: 0, working: 0` even though two Resque worker processes were running and processed a direct submission. Re-check on native Linux. |
+| Judge0 CE API security and network isolation | **PASS** | `enable_network: true` returned `422`; `judge0` network is internal; only `worker` is dual-homed; `web` cannot resolve Judge0 hosts; Judge0 containers are privileged, app containers are not, and no Docker socket is mounted. |
+| Live Judge0 Isolate execution | **BLOCKED** | Direct Python submission failed on WSL2: status `13 Internal Error` with `No such file or directory @ rb_sysopen - /box/script.py`; Judge0 worker logged `Failed to create control group /sys/fs/cgroup/memory/box-1/: No such file or directory`. |
+| Native Linux Isolate verification | **NOT RUN — BLOCKED** | Windows 11 + WSL2 Docker Desktop cannot validate Judge0 Isolate production compatibility; a native Linux Docker host is required. |
+| Automated tests run on 2026-12-22 | **PARTIAL** | Unit tests (`17` files / `159` tests), ESLint, TypeScript, and live authenticated validation checks passed; integration tests, smoke, and production rebuild were not run. |
 
 ---
 
@@ -1035,78 +1061,159 @@ longer needed.
 
 ## 11. Verification record
 
-**Record status: NOT RUN.** Complete this section on the Docker-capable Linux
-host. A row is **Pass** only after its command was executed and matched the
-expected result. Leave rows **Pending** until then; record **Fail** with
-evidence for any mismatch. Static review, local tests, and mock Judge0 tests do
-not satisfy these rows.
+**Record status: PARTIAL — 2026-12-22.** This record combines the application-tier
+checks from 2026-12-21 with a Judge0 CE 1.13.1 API and Isolate smoke check on
+2026-12-22. Seed data is loaded. Judge0 server and worker were started only for
+verification and stopped after evidence capture; containers, volumes, and data
+were preserved. Live execution is **BLOCKED** by WSL2 Isolate behavior, not by a
+source-code defect. A row is **PASS** only where the command was executed and
+matched the expected result. Static review is recorded separately and is not
+runtime verification. **FAIL** rows record observed mismatches or environment
+failures; the `/workers` statistics and WSL2 Isolate failures are listed below.
 
 ### 11.1 Environment
 
 | Item | Recorded value |
 | --- | --- |
-| Date/time (UTC) | |
-| Host OS and kernel (`uname -a`) | |
-| Docker Engine and Compose versions (`docker version`, `docker compose version`) | |
-| Host CPU / RAM / free disk | |
-| `APP_PORT` and browser-facing base URL (`NEXTAUTH_URL`) | |
-| Commit SHA (`git rev-parse HEAD`) | |
-| Built image IDs/digests (`docker compose images`) | |
-| Tester name / ticket or PR reference | |
+| Date/time (UTC) | 2026-12-21 and 2026-12-22; latest health response timestamp `2026-12-22T02:47:11.293Z` |
+| Host | Windows 11, WSL2 Ubuntu; Docker Desktop 4.103.0 |
+| Docker Engine / Compose | Engine `29.10.2`; Compose `v5.8.1` |
+| Kernel | `6.18.58.1-microsoft-standard-WSL2` |
+| Resources | 16 CPUs; `8,231,198,720` bytes RAM reported by Docker |
+| Application URL | `http://localhost:3000` (`APP_PORT=3000`) |
+| Commit | `2369f52` (`Phase 4 - Docker Deployment and Verification Runbook`); no Phase 1-4 source changes in this verification; this verification record is updated in the working tree |
+| Images | `web` `54e376e7e898`; `worker` `1f0ce5be4bf2`; `migrate` `bc723d2063e4`; `postgres:17-alpine`; `redis:7-alpine`; `judge0/judge0:1.13.1` (`6b5d6a66aa19`) |
+| Tester | Automated runbook verification (OpenCode session) |
 
 ### 11.2 Checklist
 
-| # | Check | Section | Result (Pass/Fail/Pending) | Observed evidence / notes |
+| # | Check | Section | Result (Pass/Fail/Not Run/Blocked) | Observed evidence / notes |
 | --- | --- | --- | --- | --- |
-| 1 | `docker compose config -q` exits `0`; expected 9 services listed | 3 | Pending | |
-| 2 | `docker compose build --pull` exits `0` for `web`, `worker`, `migrate` | 4 | Pending | |
-| 3 | `web` and `worker` run as non-root; no `.env` in built images | 4, 6 | Pending | |
-| 4 | `postgres`, `redis`, `judge0-db`, `judge0-redis` become healthy | 5 | Pending | |
-| 5 | `migrate` exits `0`; 4 migrations found; schema up to date | 5 | Pending | |
-| 6 | Optional seed creates demo accounts, problem, visible/hidden tests, and assignment | 5 | Pending | |
-| 7 | `web` healthy; `/api/v1/health` returns `200` with DB and Redis `up` | 6 | Pending | |
-| 8 | Unauthenticated dashboard API returns `401`; `/login` returns `200` | 6 | Pending | |
-| 9 | Judge0 unauthenticated `/version` returns `401`; authenticated returns `1.13.1` | 7.1 | Pending | |
-| 10 | Judge0 `config_info` matches network, callbacks, CPU/wall/memory/queue limits | 7.1 | Pending | |
-| 11 | Judge0 `/workers` shows at least one available worker | 7.1 | Pending | |
-| 12 | Only `web` publishes a host port; `judge0` network is internal | 7.2 | Pending | |
-| 13 | `worker` reaches Judge0 hosts; `web` cannot resolve/reach Judge0 services | 7.3 | Pending | |
-| 14 | Judge0 rejects `enable_network: true` with `422` "enabling network is not allowed" | 7.4 | Pending | |
-| 15 | Judge0 Redis requires auth; privilege flags match intent; no Docker socket mounted | 7.5 | Pending | |
-| 16 | Python Run reaches `ACCEPTED`, stdout `15\n`, 1/1 visible test | 8.2 | Pending | |
-| 17 | C Run reaches `ACCEPTED`, stdout `15\n`, 1/1 visible test | 8.2 | Pending | |
-| 18 | C++ Run reaches `ACCEPTED`, stdout `15\n`, 1/1 visible test | 8.2 | Pending | |
-| 19 | Java Run reaches `ACCEPTED`, stdout `15\n`, 1/1 visible test | 8.2 | Pending | |
-| 20 | JavaScript Run reaches `ACCEPTED`, stdout `15\n`, 1/1 visible test | 8.2 | Pending | |
-| 21 | Graded Python Submit reaches `ACCEPTED` 2/2; hidden result and top-level output redacted | 8.2 | Pending | |
-| 22 | Workspace response exposes only visible test and `hiddenTestCount: 1`; progress `SOLVED` | 8.2 | Pending | |
-| 23 | Server-side DB has both seed tests; hidden `SubmissionResult` rows store no stdout/stderr | 9.1 | Pending | |
-| 24 | `web`/`worker` logs contain no hidden test inputs/outputs or submission source snippets | 9.1 | Pending | |
-| 25 | Network membership checks confirm only `worker` is dual-homed | 9.2 | Pending | |
-| 26 | Limit checks: compile error, runtime error, TLE, network blocked, memory failure, output truncation | 9.3 | Pending | |
-| 27 | CSRF/content-type/source/custom-input validation checks match table | 9.4 | Pending | |
-| 28 | Rate limit returns `429 RATE_LIMITED` with numeric `Retry-After` on Run 11 | 9.4 | Pending | |
-| 29 | Worker recovery A: queued job persists while worker stopped and completes after start | 9.5 | Pending | |
-| 30 | Worker recovery B: Judge0 outage retries, ends `SYSTEM_ERROR`, new run recovers | 9.5 | Pending | |
-| 31 | Worker recovery C: stale `RUNNING` row reaped as `SYSTEM_ERROR`; defaults restored | 9.5 | Pending | |
-| 32 | Optional host smoke test completed and recorded, or explicitly marked not applicable | 8.3 | Pending | |
-| 33 | Cleanup performed as intended; evidence stored without secrets | 10.1 | Pending | |
+| 1 | `docker compose config -q` exits `0`; expected 9 services listed | 3 | PASS | Exit `0`; services: `postgres`, `redis`, `migrate`, `judge0-db`, `judge0-redis`, `judge0-server`, `judge0-worker`, `worker`, `web`. |
+| 2 | Application images built successfully | 4 | PASS | `web`, `worker`, and `migrate` images are present and are the images used by the running containers; image creation timestamps were `06:16Z`. No rebuild was performed during this verification. |
+| 3 | `web` and `worker` run as non-root; no `.env` in built images | 4, 6 | PASS | `web` is `uid=1001(nextjs)`; `worker` is `uid=1001(worker)`; one-off checks printed `migrate:no-env`, `web:no-env`, and `worker:no-env`. |
+| 4 | `postgres`, `redis`, `judge0-db`, `judge0-redis` become healthy | 5 | PASS | `docker compose ps` showed all four as `Up ... (healthy)`. |
+| 5 | `migrate` exits `0`; 4 migrations found; schema up to date | 5 | PASS | `migrate` exited `0`; logs applied all four migrations; `_prisma_migrations` contains four finished rows: `init_phase1`, `phase2_lab_management`, `phase3_assignments_and_problems`, `phase4_submissions_and_progress`. |
+| 6 | Optional seed creates demo accounts, problem, visible/hidden tests, and assignment | 5 | PASS | Database contains `3` users, `2` problems, `6` problem templates, `4` test cases (`2` hidden), and `1` assignment; `0` `SubmissionResult` and `0` `StudentProgress` rows. The seed was not re-run during this verification pass. |
+| 7 | `web` healthy; `/api/v1/health` returns `200` with DB and Redis `up` | 6 | PASS | HTTP `200`; body showed `status: "ok"`, `database: "up"`, and `redis: "up"`; Compose reported `web` healthy. |
+| 8 | Unauthenticated dashboard API returns `401`; `/login` returns `200` | 6 | PASS | `/api/v1/student/dashboard` returned `401 UNAUTHORIZED`; `/login` returned `200`. |
+| 9 | Judge0 unauthenticated `/version` returns `401`; authenticated returns `1.13.1` | 7.1 | PASS | Unauthenticated `GET /version` returned `401`; authenticated `GET /version` returned `200` with body `1.13.1`. |
+| 10 | Judge0 `config_info` matches network, callbacks, CPU/wall/memory/queue limits | 7.1 | PASS | `enable_network=false`, `allow_enable_network=false`, `enable_callbacks=false`, `max_cpu_time_limit=30`, `max_wall_time_limit=60`, `max_memory_limit=1048576`, `max_queue_size=100`. |
+| 11 | Judge0 `/workers` shows at least one available worker | 7.1 | FAIL | `/workers` returned `[{"queue":"1.13.1","size":0,"available":0,"idle":0,"working":0,"paused":0,"failed":0}]`. Two Resque worker processes were running and processed a direct submission, so this is an API statistics/readiness mismatch to re-check on native Linux. |
+| 12 | Only `web` publishes a host port; `judge0` network is internal | 7.2 | PASS | `docker compose port web 3000` returned `0.0.0.0:3000`; `docker compose port judge0-server 2358` had no usable published mapping (`:0`), and `curl http://127.0.0.1:2358/version` failed with exit `7`. `judge0` network `Internal=true`; `app` network `Internal=false`. |
+| 13 | `worker` reaches Judge0 hosts; `web` cannot resolve/reach Judge0 services | 7.3 | PASS | `getent hosts` from `worker` resolved `judge0-server`, `judge0-db`, `judge0-redis`, `postgres`, and `redis`; `web` fetches to all three Judge0 targets failed with `ENOTFOUND`; `judge0-server` resolved neither `postgres` nor `redis`. |
+| 14 | Judge0 rejects `enable_network: true` with `422` | 7.4 | PASS | Direct Judge0 `POST /submissions?base64_encoded=false` with `enable_network: true` returned HTTP `422` `{"enable_network":["enabling network is not allowed"]}`. |
+| 15a | Application Redis and Judge0 Redis authentication behavior | 7.5 | PASS | Application `redis-cli ping` returned `PONG`; `judge0-redis` without a password returned `NOAUTH Authentication required.`; with its container environment password it returned `PONG`. |
+| 15b | Judge0 privilege boundary; app containers not privileged; no Docker socket mounted | 7.5 | PASS | `judge0-server` and `judge0-worker` report `Privileged=true`; `web` and `worker` report `Privileged=false`; all four have `Mounts=[]`; Compose has no `docker.sock` reference. |
+| 15c | Direct Judge0 Python execution smoke | 7.1, 8 | FAIL | `POST /submissions` returned a token, then polling reached status `13 Internal Error` with message `No such file or directory @ rb_sysopen - /box/script.py`. `judge0-worker` logged `Failed to create control group /sys/fs/cgroup/memory/box-1/: No such file or directory` and `chown: cannot access '/box'`. This is the WSL2 Isolate limitation. |
+| 16 | Python Run reaches `ACCEPTED`, stdout `15\n`, 1/1 visible test | 8.2 | BLOCKED | Live Judge0 execution fails on WSL2 Isolate (see 15c); no five-language matrix or app-level Run was executed. |
+| 17 | C Run reaches `ACCEPTED`, stdout `15\n`, 1/1 visible test | 8.2 | BLOCKED | Live Judge0 execution fails on WSL2 Isolate (see 15c); no five-language matrix or app-level Run was executed. |
+| 18 | C++ Run reaches `ACCEPTED`, stdout `15\n`, 1/1 visible test | 8.2 | BLOCKED | Live Judge0 execution fails on WSL2 Isolate (see 15c); no five-language matrix or app-level Run was executed. |
+| 19 | Java Run reaches `ACCEPTED`, stdout `15\n`, 1/1 visible test | 8.2 | BLOCKED | Live Judge0 execution fails on WSL2 Isolate (see 15c); no five-language matrix or app-level Run was executed. |
+| 20 | JavaScript Run reaches `ACCEPTED`, stdout `15\n`, 1/1 visible test | 8.2 | BLOCKED | Live Judge0 execution fails on WSL2 Isolate (see 15c); no five-language matrix or app-level Run was executed. |
+| 21 | Graded Python Submit reaches `ACCEPTED` 2/2; hidden result and top-level output redacted | 8.2 | BLOCKED | Requires live Judge0 execution; not run because Isolate fails on WSL2. |
+| 22 | Workspace response exposes only visible test and `hiddenTestCount: 1`; progress `SOLVED` | 8.2 | BLOCKED | Authenticated validation helper loaded the assignment: visible test `12345 -> 15`, `hiddenTestCount: 1`, and no hidden seed content in the assignment detail passed. Progress `SOLVED` was not verified because execution is blocked. |
+| 23 | Server-side DB has both seed tests; hidden `SubmissionResult` rows store no stdout/stderr | 9.1 | BLOCKED | Database has `4` test cases including `2` hidden, and `0` `SubmissionResult` rows. Static query/DTO redaction and worker write-time redaction were reviewed; runtime hidden-result check requires a successful graded submission. |
+| 24 | `web`/`worker` logs contain no hidden test inputs/outputs or submission source snippets | 9.1 | PASS | Log search for `9080` and `verification-runtime-error` returned `0` matches. This is a log-hygiene check only; no successful live submission was executed. |
+| 25 | Network membership checks confirm only `worker` is dual-homed | 9.2 | PASS | Runtime network inspection: `web` is on `college-code-hub_app` only; `worker` is on `app` and `judge0`; `judge0-server`, `judge0-worker`, `judge0-db`, and `judge0-redis` are on `judge0` only. |
+| 26 | Limit checks: compile error, runtime error, TLE, network blocked, memory failure, output truncation | 9.3 | BLOCKED | Requires live Judge0 execution; not run because Isolate fails on WSL2. |
+| 27 | CSRF/content-type/source/custom-input validation checks match table | 9.4 | PASS | Authenticated helper `validation` mode exited `0`: missing Origin `403 CSRF_ORIGIN_MISSING`; cross-site Origin `403 CSRF_ORIGIN_MISMATCH`; non-JSON `415 UNSUPPORTED_MEDIA_TYPE`; oversized source `422 VALIDATION_ERROR`; oversized custom input `422 VALIDATION_ERROR`. No jobs were enqueued. |
+| 28 | Rate limit returns `429 RATE_LIMITED` with numeric `Retry-After` on Run 11 | 9.4 | NOT RUN | Requires an authenticated seeded student and live API requests; not executed while live execution is blocked to avoid creating additional failing submissions. |
+| 29 | Worker recovery A: queued job persists while worker stopped and completes after start | 9.5 | BLOCKED | Requires an authenticated submission and live Judge0 completion. |
+| 30 | Worker recovery B: Judge0 outage retries, ends `SYSTEM_ERROR`, new run recovers | 9.5 | BLOCKED | Three earlier `PYTHON` Run-only rows ended `SYSTEM_ERROR` with stderr `Judge0 request failed.` after retries while Judge0 was unavailable; successful recovery after Judge0 start could not be verified because Isolate fails on WSL2. |
+| 31 | Worker recovery C: stale `RUNNING` row reaped as `SYSTEM_ERROR`; defaults restored | 9.5 | NOT RUN | Not exercised against the Compose database. |
+| 32 | Optional host smoke test completed and recorded, or explicitly marked not applicable | 8.3 | NOT RUN | `npm run smoke` was not run: the Compose database and Redis are not published to the host and live Judge0 is blocked. |
+| 33 | Cleanup performed as intended; evidence stored without secrets | 10.1 | NOT RUN | Cleanup was intentionally not performed; containers, volumes, and data were preserved. Judge0 server/worker were stopped after evidence capture; no destructive command was run. |
+| 34 | Unit tests pass | 11.3 | PASS | `npm run test:unit`: 17 files / 159 tests passed in 4.26 seconds on 2026-12-22. |
+| 35 | ESLint passes | 11.3 | PASS | `npm run lint`: exit `0`, no warnings. |
+| 36 | TypeScript typecheck passes | 11.3 | PASS | `npm run typecheck`: exit `0`. |
+| 37 | Integration tests pass against a test database | 11.3 | NOT RUN | The host test database and Redis were not provisioned for this run; the Compose database and Redis are internal-only. No integration test was run against Compose. |
+| 38 | Production build completed in this verification pass | 11.3 | NOT RUN | The application images were built earlier and are running, but no rebuild was performed during this pass to avoid disturbing healthy services. |
 
-### 11.3 Sign-off
+### 11.3 Automated tests and static review
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `npm run test:unit` | PASS | 17 test files and 159 tests passed in 4.26 seconds on 2026-12-22. |
+| `npm run lint` | PASS | Exit `0`; zero warnings. |
+| `npm run typecheck` | PASS | Exit `0`. |
+| Live authenticated API validation helper (`validation` mode) | PASS | Exit `0`; CSRF, content-type, source-size, and custom-input-size checks matched expected statuses/codes; `loadTarget()` confirmed the workspace response shape and hidden-test filtering. |
+| `npm run test:integration` | NOT RUN | Host test PostgreSQL/Redis were not provisioned; not run against the Compose services. |
+| Production build in this pass | NOT RUN | Existing `web`, `worker`, and `migrate` images are running; no rebuild was performed. |
+| Judge0 API, configuration, network, and privilege checks | PASS | Version `401`/`200 1.13.1`, `config_info` bounds, five language IDs, `422` for `enable_network: true`, internal network isolation, dual-homed worker only, and privilege flags all matched; `/workers` statistics failed as recorded above. |
+| Hidden-test redaction | STATIC REVIEWED — live runtime BLOCKED | Workspace queries filter `isHidden: false` and expose only a hidden count; student DTOs expose only order, verdict, time, and memory for hidden results; worker results discard hidden stdout/stderr at write time. Live hidden-result redaction requires a successful submission, blocked by WSL2 Isolate. |
+| Worker retry and stale recovery | STATIC REVIEWED — live runtime BLOCKED | Three attempts with exponential backoff; transient failures reset `RUNNING` to `PENDING` and clear partial results; exhaustion marks `SYSTEM_ERROR`; stale `RUNNING` rows are swept to `SYSTEM_ERROR`; graceful `SIGTERM` closes the worker. |
+| Rate, size, and request validation | PASS (validation live) — rate/queue live NOT RUN | Live CSRF/content-type/source/custom-input checks passed; per-user rate limits, `Retry-After`, and queue behavior are implemented and covered by unit/integration test files, but live rate/queue checks were not run. |
+| Redis and network configuration | PASS | Application Redis is unauthenticated on the internal `app` network by design; Judge0 Redis requires a password. Only `web` publishes a host port; `judge0` is internal; only `worker` is dual-homed. |
+
+### 11.4 Findings and remaining native Linux work
+
+- **Seed data is present.** The database contains `3` users (`admin`, `teacher`,
+  `student`), `2` problems, `6` problem templates, `4` test cases (`2` hidden),
+  and `1` assignment. It has `3` failed `PYTHON` Run-only submissions with
+  `SYSTEM_ERROR` / `Judge0 request failed.` from when Judge0 was unavailable,
+  and `0` `SubmissionResult` and `0` `StudentProgress` rows. The seed was not
+  re-run during this verification; do not clean or delete this data without an
+  explicit decision.
+- **Judge0 API and security controls passed.** The pinned
+  `judge0/judge0:1.13.1` image was present (`6b5d6a66aa19`) and
+  `judge0-server`/`judge0-worker` were started for verification. Unauthenticated
+  `/version` returned `401`; authenticated `/version` returned `200 1.13.1`;
+  `/config_info` matched the configured network, callback, CPU, wall, memory,
+  and queue bounds; the five configured language IDs (`71`, `50`, `54`, `62`,
+  `63`) were present and unarchived; `enable_network: true` returned `422`;
+  network isolation, dual-homed worker, privilege boundary, and no-Docker-socket
+  mounts passed. Judge0 server/worker were stopped after evidence capture.
+- **Live Isolate execution is blocked on WSL2.** A direct Judge0 Python
+  submission created a token, then reached status `13 Internal Error` with
+  message `No such file or directory @ rb_sysopen - /box/script.py`.
+  `judge0-worker` logged `Failed to create control group
+  /sys/fs/cgroup/memory/box-1/: No such file or directory` and
+  `chown: cannot access '/box'`. This is the expected WSL2 Docker Desktop
+  Isolate incompatibility, not a Python source or language-ID defect. It blocks
+  the five-language matrix, graded Submit, progress, hidden-result runtime
+  checks, execution limits, and recovery tests.
+- **Judge0 `/workers` statistics need native-Linux re-check.** The API returned
+  queue `1.13.1` with `available: 0, idle: 0, working: 0` while two Resque
+  worker processes were running and processed the direct submission.
+- **Remaining native Linux verification steps:**
+  1. Use a native Linux Docker Engine host (bare metal or Linux VM) with
+     privileged-container, namespace, and cgroup support. Do not use Docker
+     Desktop/WSL2 for production Isolate validation.
+  2. Start `judge0-server` and `judge0-worker` with the existing
+     `judge0/judge0:1.13.1` image and confirm authenticated `/version`,
+     `/config_info`, `/workers` (`available > 0`), network isolation, privilege,
+     and `enable_network` rejection in section 7.
+  3. Run the five-language Run matrix, graded Python Submit, workspace/progress
+     checks, hidden-result redaction, execution-limit, rate-limit, and
+     worker-recovery checks in sections 8 and 9. Use the existing seed data or
+     re-run the documented seed only after reviewing its credentials.
+  4. Record every result in section 11.2. Do not mark Judge0 execution checks
+     PASS without real execution evidence.
+  5. Optionally run the integration suite, smoke test, and production rebuild
+     against the native Linux host as part of final Phase 4 sign-off.
+  6. If Judge0's Rails database setup fails on PostgreSQL 17, investigate the
+     upstream Judge0 CE 1.13.1 PostgreSQL 16.2/Redis 7.2.4 compatibility
+     difference; the fallback is to pin `judge0-db` to a supported PostgreSQL
+     version after testing.
+- No Phase 1-4 source-code defect was identified by this verification, and no
+  source file, schema, migration, API, auth policy, or `.env` file was changed.
+
+### 11.5 Sign-off
 
 | Field | Value |
 | --- | --- |
-| Overall result (Pass / Fail / Blocked) | |
-| Verified by | |
-| Date/time (UTC) | |
-| Remaining failures or caveats | |
-| Follow-up ticket(s) | |
+| Overall result | PARTIAL — application tier PASS; Judge0 API/security PASS; live Isolate execution BLOCKED on WSL2; `/workers` statistics FAIL |
+| Verified by | Automated runbook verification (OpenCode session) |
+| Date/time (UTC) | 2026-12-22 |
+| Remaining failures or caveats | WSL2 Isolate cannot create cgroups/`/box`; five-language matrix, graded Submit/progress, hidden-result runtime, limits, rate/queue, worker recovery, integration tests, smoke, and rebuild not run; `/workers` available=0; Phase 5 not started |
+| Follow-up ticket(s) | Native Linux Docker host end-to-end Judge0 verification |
 
-Until every required row above is recorded as **Pass**, Docker image builds,
-Compose stack startup/health, and live Judge0 CE execution remain unverified.
-This guide does not start or approve Phase 5.
-
----
+This record does not approve Phase 5 or claim Judge0 Isolate security. Phase 4
+remains partially verified: the application tier, Judge0 API/security
+configuration, and authenticated validation checks passed, but real code
+execution is BLOCKED until the BLOCKED and NOT RUN rows are executed and
+recorded on a native Linux host. Phase 5 has not been started.
 
 ## Appendix A: API verification helper
 

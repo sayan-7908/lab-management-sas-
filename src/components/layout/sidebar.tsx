@@ -7,13 +7,20 @@ function footerCopy(role: AppRole): { title: string; description: string } {
     return {
       title: "Student workspace",
       description:
-        "Practice problems, assignments, labs, and your own submission history are live. Leaderboards arrive in Phase 6.",
+        "Practice problems, assignments, labs, submission history, and your own evaluation results are live. Leaderboards arrive in Phase 6.",
+    };
+  }
+  if (role === "SUPER_ADMIN") {
+    return {
+      title: "Administration workspace",
+      description:
+        "College setup, people, labs, assignments, and grading overrides are live. Leaderboards arrive in Phase 6.",
     };
   }
   return {
     title: "Teaching workspace",
     description:
-      "Labs, rosters, assignments, and the question bank are live. Student submission review and grading arrive with Phase 5.",
+      "Rosters, assignments, question bank, submission review, gradebook, analytics, and exports are live. Leaderboards arrive in Phase 6.",
   };
 }
 

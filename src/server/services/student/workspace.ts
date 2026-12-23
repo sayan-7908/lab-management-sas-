@@ -246,11 +246,17 @@ export async function getStudentDashboardOverview(userId: string) {
         batch: { id: string; code: string; name: string };
         academicSession: { name: string; isActive: boolean };
       }>,
+      dailyActivity: [] as Array<{
+        date: string;
+        submissions: number;
+        accepted: number;
+      }>,
       problems: { total: 0, solved: 0, items: [] as StudentProblemSummary[] },
     };
   }
 
   const access = await resolveStudentAccess(userId);
+  const activityStart = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
   const [
     progressRows,
     submissionCounts,
@@ -259,6 +265,8 @@ export async function getStudentDashboardOverview(userId: string) {
     accessibleProblems,
     assignmentRows,
     labs,
+    acceptedAssignmentQuestions,
+    dailySubmissionRows,
   ] = await Promise.all([
     prisma.studentProgress.findMany({
       where: { studentId: access.student.id },
@@ -306,6 +314,23 @@ export async function getStudentDashboardOverview(userId: string) {
     loadAccessibleProblemRows(access),
     listTargetedPublishedAssignments(access),
     loadStudentLabEnrollments(access),
+    prisma.submission.findMany({
+      where: {
+        studentId: access.student.id,
+        isRunOnly: false,
+        status: "ACCEPTED",
+        assignmentQuestionId: { not: null },
+      },
+      select: { assignmentQuestionId: true },
+    }),
+    prisma.submission.findMany({
+      where: {
+        studentId: access.student.id,
+        isRunOnly: false,
+        submittedAt: { gte: activityStart },
+      },
+      select: { submittedAt: true, status: true },
+    }),
   ]);
 
   const difficultyMap = new Map<Difficulty, { solved: number; attempted: number }>();
@@ -340,10 +365,10 @@ export async function getStudentDashboardOverview(userId: string) {
   );
 
   const now = new Date();
-  const solvedCountByProblem = new Set(
-    progressRows
-      .filter((row) => row.status === "SOLVED")
-      .map((row) => row.problemId),
+  const acceptedQuestionIds = new Set(
+    acceptedAssignmentQuestions
+      .map((row) => row.assignmentQuestionId)
+      .filter((id): id is string => id !== null),
   );
   const upcomingDeadlines = assignmentRows
     .filter((assignment) => assignment.dueAt.getTime() >= now.getTime())
@@ -359,7 +384,7 @@ export async function getStudentDashboardOverview(userId: string) {
       isPastDue: assignment.dueAt.getTime() < now.getTime(),
       questionCount: assignment.questions.length,
       solvedCount: assignment.questions.filter((question) =>
-        solvedCountByProblem.has(question.problemId),
+        acceptedQuestionIds.has(question.id),
       ).length,
       totalPoints: assignment.questions.reduce(
         (sum, question) => sum + question.points,
@@ -367,6 +392,25 @@ export async function getStudentDashboardOverview(userId: string) {
       ),
       allowLateSubmission: assignment.allowLateSubmission,
     }));
+  const activityByDate = new Map<string, { submissions: number; accepted: number }>();
+  for (let index = 13; index >= 0; index -= 1) {
+    const key = timezoneDateKey(
+      new Date(now.getTime() - index * 24 * 60 * 60 * 1000),
+    );
+    activityByDate.set(key, { submissions: 0, accepted: 0 });
+  }
+  for (const row of dailySubmissionRows) {
+    const key = timezoneDateKey(row.submittedAt);
+    const entry = activityByDate.get(key);
+    if (!entry) continue;
+    entry.submissions += 1;
+    if (row.status === "ACCEPTED") entry.accepted += 1;
+  }
+  const dailyActivity = [...activityByDate.entries()].map(([date, entry]) => ({
+    date,
+    submissions: entry.submissions,
+    accepted: entry.accepted,
+  }));
 
   return {
     profile: baseProfile.profile,
@@ -397,6 +441,7 @@ export async function getStudentDashboardOverview(userId: string) {
       totalTests: submission.totalTests,
     })),
     labs,
+    dailyActivity,
     problems: {
       total: accessibleProblems.length,
       solved: accessibleProblems.filter(

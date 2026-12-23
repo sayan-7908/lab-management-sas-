@@ -1,7 +1,7 @@
 // College Code Hub - Prisma schema
-// Phases 1-4: identity, academic structure, labs, teacher-lab assignments,
+// Phases 1-5: identity, academic structure, labs, teacher-lab assignments,
 // lab operations, assignments, coding problems, submissions, progress,
-// audit logs, and system settings.
+// automatic/manual grading, grade history, audit logs, and system settings.
 
 generator client {
   provider = "prisma-client-js"
@@ -92,6 +92,13 @@ enum SubmissionStatus {
   SYSTEM_ERROR
 }
 
+enum GradeStatus {
+  PENDING
+  AUTO_GRADED
+  NEEDS_REVIEW
+  REVIEWED
+}
+
 model User {
   id                  String     @id @default(uuid()) @db.Uuid
   name                String
@@ -119,6 +126,8 @@ model User {
   announcementsCreated Announcement[]         @relation("AnnouncementsCreated")
   auditLogs            AuditLog[]
   settingsUpdated      SystemSetting[]        @relation("SettingsUpdatedBy")
+  gradesGraded         AssignmentGrade[]      @relation("GradesGraded")
+  marksAdjusted        MarksAdjustment[]      @relation("MarksAdjusted")
 
   @@index([role, status])
   @@index([deletedAt])
@@ -141,9 +150,10 @@ model Student {
   currentSemester Semester   @relation(fields: [currentSemesterId], references: [id], onDelete: Restrict)
   batch           Batch?     @relation(fields: [batchId], references: [id], onDelete: SetNull)
 
-  enrollments LabEnrollment[]
-  submissions Submission[]
-  progress    StudentProgress[]
+  enrollments      LabEnrollment[]
+  submissions      Submission[]
+  progress         StudentProgress[]
+  assignmentGrades AssignmentGrade[]
 
   @@unique([departmentId, rollNumber])
   @@index([departmentId])
@@ -220,12 +230,12 @@ model Batch {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  department     Department       @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  entrySession   AcademicSession? @relation(fields: [entrySessionId], references: [id], onDelete: SetNull)
-  students       Student[]
-  labBatches     LabBatch[]
-  labEnrollments LabEnrollment[]
-  labSchedules   LabSchedule[]
+  department        Department        @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  entrySession      AcademicSession?  @relation(fields: [entrySessionId], references: [id], onDelete: SetNull)
+  students          Student[]
+  labBatches        LabBatch[]
+  labEnrollments    LabEnrollment[]
+  labSchedules      LabSchedule[]
   assignmentBatches AssignmentBatch[]
 
   @@index([departmentId, admissionYear])
@@ -431,6 +441,7 @@ model Assignment {
   course    Course?              @relation(fields: [courseId], references: [id], onDelete: SetNull)
   batches   AssignmentBatch[]
   questions AssignmentQuestion[]
+  grades    AssignmentGrade[]
 
   @@index([labId, status, dueAt])
   @@index([createdById])
@@ -457,9 +468,10 @@ model AssignmentQuestion {
   order        Int
   points       Int
 
-  assignment Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
-  problem    Problem    @relation(fields: [problemId], references: [id], onDelete: Restrict)
-  submissions Submission[]
+  assignment     Assignment      @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  problem        Problem         @relation(fields: [problemId], references: [id], onDelete: Restrict)
+  submissions    Submission[]
+  questionGrades QuestionGrade[]
 
   @@unique([assignmentId, problemId])
   @@unique([assignmentId, order])
@@ -521,7 +533,7 @@ model TestCase {
   isHidden       Boolean @default(true)
   order          Int
 
-  problem          Problem           @relation(fields: [problemId], references: [id], onDelete: Cascade)
+  problem           Problem            @relation(fields: [problemId], references: [id], onDelete: Cascade)
   submissionResults SubmissionResult[]
 
   @@unique([problemId, order])
@@ -553,12 +565,13 @@ model Submission {
   startedAt            DateTime?
   completedAt          DateTime?
 
-  student            Student            @relation(fields: [studentId], references: [id], onDelete: Restrict)
-  problem            Problem            @relation(fields: [problemId], references: [id], onDelete: Restrict)
-  assignmentQuestion AssignmentQuestion? @relation(fields: [assignmentQuestionId], references: [id], onDelete: Restrict)
-  lab                Lab?               @relation(fields: [labId], references: [id], onDelete: Restrict)
-  results            SubmissionResult[]
-  progressEntries    StudentProgress[]  @relation("BestSubmission")
+  student                Student             @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  problem                Problem             @relation(fields: [problemId], references: [id], onDelete: Restrict)
+  assignmentQuestion     AssignmentQuestion? @relation(fields: [assignmentQuestionId], references: [id], onDelete: Restrict)
+  lab                    Lab?                @relation(fields: [labId], references: [id], onDelete: Restrict)
+  results                SubmissionResult[]
+  progressEntries        StudentProgress[]   @relation("BestSubmission")
+  acceptedQuestionGrades QuestionGrade[]     @relation("AcceptedSubmission")
 
   @@index([studentId, submittedAt])
   @@index([problemId, status])
@@ -611,6 +624,80 @@ model StudentProgress {
   @@unique([studentId, problemId])
   @@index([studentId, status])
   @@index([problemId])
+}
+
+/// Assignment-level evaluation for one targeted student. autoScore is derived
+/// from accepted submissions and the assignment's late policy; finalScore is
+/// the effective score after any audited manual adjustments. Lifecycle:
+/// PENDING -> AUTO_GRADED -> NEEDS_REVIEW -> REVIEWED. Once REVIEWED, teachers
+/// cannot modify the record; only an audited super-admin override may do so.
+model AssignmentGrade {
+  id           String      @id @default(uuid()) @db.Uuid
+  assignmentId String      @db.Uuid
+  studentId    String      @db.Uuid
+  autoScore    Int         @default(0)
+  finalScore   Int         @default(0)
+  feedback     String?     @db.Text
+  status       GradeStatus @default(PENDING)
+  isLate       Boolean     @default(false)
+  gradedById   String?     @db.Uuid
+  finalizedAt  DateTime?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  assignment     Assignment        @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
+  student        Student           @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  gradedBy       User?             @relation("GradesGraded", fields: [gradedById], references: [id], onDelete: SetNull)
+  questionGrades QuestionGrade[]
+  adjustments    MarksAdjustment[]
+
+  @@unique([assignmentId, studentId])
+  @@index([assignmentId, status])
+  @@index([studentId, status])
+  @@index([gradedById])
+}
+
+/// Per-question score snapshot inside an assignment grade. acceptedSubmissionId
+/// identifies the accepted non-run-only submission that earned automatic credit.
+model QuestionGrade {
+  id                   String   @id @default(uuid()) @db.Uuid
+  assignmentGradeId    String   @db.Uuid
+  assignmentQuestionId String   @db.Uuid
+  autoScore            Int      @default(0)
+  finalScore           Int      @default(0)
+  feedback             String?  @db.Text
+  acceptedSubmissionId String?  @db.Uuid
+  evaluatedAt          DateTime @default(now())
+
+  assignmentGrade    AssignmentGrade    @relation(fields: [assignmentGradeId], references: [id], onDelete: Cascade)
+  assignmentQuestion AssignmentQuestion @relation(fields: [assignmentQuestionId], references: [id], onDelete: Restrict)
+  acceptedSubmission Submission?        @relation("AcceptedSubmission", fields: [acceptedSubmissionId], references: [id], onDelete: SetNull)
+  adjustments        MarksAdjustment[]
+
+  @@unique([assignmentGradeId, assignmentQuestionId])
+  @@index([assignmentQuestionId])
+  @@index([acceptedSubmissionId])
+}
+
+/// Append-only record of every manual mark change. Exactly one of
+/// assignmentGradeId/questionGradeId must be set (SQL check constraint).
+model MarksAdjustment {
+  id                String   @id @default(uuid()) @db.Uuid
+  assignmentGradeId String?  @db.Uuid
+  questionGradeId   String?  @db.Uuid
+  previousScore     Int
+  newScore          Int
+  reason            String   @db.Text
+  adjustedById      String   @db.Uuid
+  createdAt         DateTime @default(now())
+
+  assignmentGrade AssignmentGrade? @relation(fields: [assignmentGradeId], references: [id], onDelete: Restrict)
+  questionGrade   QuestionGrade?   @relation(fields: [questionGradeId], references: [id], onDelete: Restrict)
+  adjustedBy      User             @relation("MarksAdjusted", fields: [adjustedById], references: [id], onDelete: Restrict)
+
+  @@index([assignmentGradeId, createdAt])
+  @@index([questionGradeId, createdAt])
+  @@index([adjustedById, createdAt])
 }
 
 /// Admin-authored announcement. Audience determines which optional target is

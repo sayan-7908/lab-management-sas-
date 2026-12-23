@@ -7,6 +7,9 @@ import {
 } from "@/server/api/errors";
 import { prisma } from "@/server/db/prisma";
 import {
+  recalculateAssignmentGradesForAssignmentTx,
+} from "@/server/services/grading/engine";
+import {
   pageMeta,
   rethrowPrismaError,
 } from "@/server/services/admin/shared";
@@ -675,6 +678,20 @@ async function updateAssignmentCore(
             : {}),
         },
       });
+      const scoringPolicyChanged =
+        updated.dueAt.getTime() !== assignment.dueAt.getTime() ||
+        updated.allowLateSubmission !== assignment.allowLateSubmission ||
+        updated.latePenaltyPercent !== assignment.latePenaltyPercent;
+      let recalculatedGrades = 0;
+      if (scoringPolicyChanged) {
+        const results = await recalculateAssignmentGradesForAssignmentTx(
+          tx,
+          assignmentId,
+        );
+        recalculatedGrades = results.filter(
+          (entry) => !entry.skippedFinalized && entry.changed,
+        ).length;
+      }
       await auditTeachingAction(
         context,
         {
@@ -691,6 +708,7 @@ async function updateAssignmentCore(
             batchIdsAfter:
               input.batchIds ??
               assignment.batches.map((entry) => entry.batchId),
+            recalculatedGrades,
           },
         },
         tx,
@@ -1123,6 +1141,10 @@ async function addQuestionCore(
         await rewriteQuestionOrders(tx, orderedIds);
       }
 
+      const recalculatedGrades = await recalculateAssignmentGradesForAssignmentTx(
+        tx,
+        assignmentId,
+      );
       await auditTeachingAction(
         context,
         {
@@ -1137,6 +1159,9 @@ async function addQuestionCore(
             problemTitle: problem.title,
             points: input.points,
             overrideReason,
+            recalculatedGrades: recalculatedGrades.filter(
+              (entry) => !entry.skippedFinalized && entry.changed,
+            ).length,
           },
         },
         tx,
@@ -1230,6 +1255,16 @@ async function updateQuestionCore(
       const finalQuestion = await tx.assignmentQuestion.findUniqueOrThrow({
         where: { id: questionId },
       });
+      let recalculatedGrades = 0;
+      if (finalQuestion.points !== question.points) {
+        const results = await recalculateAssignmentGradesForAssignmentTx(
+          tx,
+          assignmentId,
+        );
+        recalculatedGrades = results.filter(
+          (entry) => !entry.skippedFinalized && entry.changed,
+        ).length;
+      }
       await auditTeachingAction(
         context,
         {
@@ -1246,6 +1281,7 @@ async function updateQuestionCore(
             orderBefore: question.order,
             orderAfter: finalQuestion.order,
             overrideReason,
+            recalculatedGrades,
           },
         },
         tx,
@@ -1414,11 +1450,25 @@ async function removeQuestionCore(
       const overrideReason = !isTeacherPath && isLocked
         ? requireOverrideReason(overrideReasonInput, "remove a question from a locked assignment")
         : null;
+      const [questionGradeCount, submissionCount] = await Promise.all([
+        tx.questionGrade.count({ where: { assignmentQuestionId: questionId } }),
+        tx.submission.count({ where: { assignmentQuestionId: questionId } }),
+      ]);
+      if (questionGradeCount > 0 || submissionCount > 0) {
+        throw new ConflictError(
+          "Questions with submissions or grade records cannot be removed from an assignment.",
+          "QUESTION_HAS_GRADES",
+        );
+      }
       await tx.assignmentQuestion.delete({ where: { id: questionId } });
       const remaining = assignment.questions
         .filter((entry) => entry.id !== questionId)
         .map((entry) => entry.id);
       await rewriteQuestionOrders(tx, remaining);
+      const recalculated = await recalculateAssignmentGradesForAssignmentTx(
+        tx,
+        assignmentId,
+      );
       await auditTeachingAction(
         context,
         {
@@ -1431,6 +1481,9 @@ async function removeQuestionCore(
             assignmentId,
             problemId: question.problemId,
             overrideReason,
+            recalculatedGrades: recalculated.filter(
+              (entry) => !entry.skippedFinalized && entry.changed,
+            ).length,
           },
         },
         tx,

@@ -263,6 +263,8 @@ export async function createAssignmentFixture(options: {
   status?: AssignmentStatus;
   startAt?: Date;
   dueAt?: Date;
+  allowLateSubmission?: boolean;
+  latePenaltyPercent?: number;
   courseId?: string | null;
   batchIds?: string[];
   questions?: Array<{ problemId: string; points: number; order?: number }>;
@@ -277,6 +279,8 @@ export async function createAssignmentFixture(options: {
       instructions: "Follow the lab rules.",
       startAt: options.startAt ?? FUTURE_START,
       dueAt: options.dueAt ?? FUTURE_DUE,
+      allowLateSubmission: options.allowLateSubmission ?? false,
+      latePenaltyPercent: options.latePenaltyPercent ?? 0,
       status: options.status ?? "DRAFT",
       publishedAt:
         options.status === "PUBLISHED" ? new Date("2026-12-01T00:00:00.000Z") : null,

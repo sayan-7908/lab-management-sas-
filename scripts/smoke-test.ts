@@ -287,47 +287,142 @@ async function cleanupSmokeDepartment(
 async function cleanupSmokeTeaching(
   assignmentIds: string[],
   problemIds: string[],
+  auditLogIds: string[] = [],
 ): Promise<void> {
-  if (assignmentIds.length === 0 && problemIds.length === 0) return;
+  if (
+    assignmentIds.length === 0 &&
+    problemIds.length === 0 &&
+    auditLogIds.length === 0
+  ) {
+    return;
+  }
   try {
     const [questions, testCases] = await Promise.all([
-      prisma.assignmentQuestion.findMany({
-        where: { assignmentId: { in: assignmentIds } },
-        select: { id: true },
-      }),
-      prisma.testCase.findMany({
-        where: { problemId: { in: problemIds } },
-        select: { id: true },
-      }),
+      assignmentIds.length === 0
+        ? Promise.resolve([])
+        : prisma.assignmentQuestion.findMany({
+            where: { assignmentId: { in: assignmentIds } },
+            select: { id: true },
+          }),
+      problemIds.length === 0
+        ? Promise.resolve([])
+        : prisma.testCase.findMany({
+            where: { problemId: { in: problemIds } },
+            select: { id: true },
+          }),
     ]);
+    const questionIds = questions.map((question) => question.id);
+    const submissions = await prisma.submission.findMany({
+      where: {
+        OR: [
+          ...(problemIds.length > 0
+            ? [{ problemId: { in: problemIds } }]
+            : []),
+          ...(questionIds.length > 0
+            ? [{ assignmentQuestionId: { in: questionIds } }]
+            : []),
+        ],
+      },
+      select: { id: true },
+    });
+    const submissionIds = submissions.map((submission) => submission.id);
+    const grades =
+      assignmentIds.length === 0
+        ? []
+        : await prisma.assignmentGrade.findMany({
+            where: { assignmentId: { in: assignmentIds } },
+            select: {
+              id: true,
+              questionGrades: { select: { id: true } },
+            },
+          });
+    const gradeIds = grades.map((grade) => grade.id);
+    const linkedQuestionGradeIds = grades.flatMap((grade) =>
+      grade.questionGrades.map((questionGrade) => questionGrade.id),
+    );
+    const orphanQuestionGrades =
+      questionIds.length === 0
+        ? []
+        : await prisma.questionGrade.findMany({
+            where: {
+              assignmentQuestionId: { in: questionIds },
+              ...(gradeIds.length > 0
+                ? { assignmentGradeId: { notIn: gradeIds } }
+                : {}),
+            },
+            select: { id: true },
+          });
+    const questionGradeIds = [
+      ...linkedQuestionGradeIds,
+      ...orphanQuestionGrades.map((questionGrade) => questionGrade.id),
+    ];
     const entityIds = [
       ...assignmentIds,
       ...problemIds,
-      ...questions.map((question) => question.id),
+      ...questionIds,
       ...testCases.map((testCase) => testCase.id),
+      ...submissionIds,
+      ...gradeIds,
+      ...questionGradeIds,
     ];
-    if (entityIds.length > 0) {
+    if (entityIds.length > 0 || auditLogIds.length > 0) {
       await prisma.auditLog.deleteMany({
-        where: { entityId: { in: entityIds } },
+        where: {
+          OR: [
+            ...(entityIds.length > 0
+              ? [{ entityId: { in: entityIds } }]
+              : []),
+            ...(auditLogIds.length > 0
+              ? [{ id: { in: auditLogIds } }]
+              : []),
+          ],
+        },
       });
     }
-    if (problemIds.length > 0) {
-      const submissions = await prisma.submission.findMany({
-        where: { problemId: { in: problemIds } },
-        select: { id: true },
+    if (gradeIds.length > 0 || questionGradeIds.length > 0) {
+      await prisma.marksAdjustment.deleteMany({
+        where: {
+          OR: [
+            ...(gradeIds.length > 0
+              ? [{ assignmentGradeId: { in: gradeIds } }]
+              : []),
+            ...(questionGradeIds.length > 0
+              ? [{ questionGradeId: { in: questionGradeIds } }]
+              : []),
+          ],
+        },
       });
-      const submissionIds = submissions.map((submission) => submission.id);
+    }
+    if (gradeIds.length > 0) {
+      await prisma.assignmentGrade.deleteMany({
+        where: { id: { in: gradeIds } },
+      });
+    }
+    if (questionGradeIds.length > 0) {
+      await prisma.questionGrade.deleteMany({
+        where: { id: { in: questionGradeIds } },
+      });
+    }
+    const progressFilters = [
+      ...(problemIds.length > 0
+        ? [{ problemId: { in: problemIds } }]
+        : []),
+      ...(submissionIds.length > 0
+        ? [{ bestSubmissionId: { in: submissionIds } }]
+        : []),
+    ];
+    if (progressFilters.length > 0) {
       await prisma.studentProgress.deleteMany({
-        where: { problemId: { in: problemIds } },
+        where: { OR: progressFilters },
       });
-      if (submissionIds.length > 0) {
-        await prisma.submissionResult.deleteMany({
-          where: { submissionId: { in: submissionIds } },
-        });
-        await prisma.submission.deleteMany({
-          where: { id: { in: submissionIds } },
-        });
-      }
+    }
+    if (submissionIds.length > 0) {
+      await prisma.submissionResult.deleteMany({
+        where: { submissionId: { in: submissionIds } },
+      });
+      await prisma.submission.deleteMany({
+        where: { id: { in: submissionIds } },
+      });
     }
     if (assignmentIds.length > 0) {
       await prisma.assignment.deleteMany({
@@ -392,11 +487,23 @@ async function main(): Promise<void> {
   let studentUserId: string | undefined;
   let smokeAssignmentId: string | undefined;
   let smokeAssignmentTitle = "";
+  let smokeAssignmentQuestionId: string | undefined;
   let smokeDraftAssignmentId: string | undefined;
+  let smokeStudentId: string | undefined;
+  let teacherUserId: string | undefined;
   const smokeAssignmentIds: string[] = [];
   const smokeProblemIds: string[] = [];
+  const smokeAuditLogIds: string[] = [];
   const smokeHiddenInput = `smoke-hidden-input-${smokeSuffix}\n`;
   const smokeHiddenOutput = `smoke-hidden-output-${smokeSuffix}\n`;
+  const smokeHiddenResultSecret = `smoke-hidden-result-stdout-${smokeSuffix}`;
+  const smokeVisibleResultStdout = `smoke-visible-result-stdout-${smokeSuffix}`;
+  const smokeGradedStdout = `smoke-graded-stdout-${smokeSuffix}`;
+  const smokeGradedStderr = `smoke-graded-stderr-${smokeSuffix}`;
+  const smokeAdjustReason = `Smoke review adjustment ${smokeSuffix}`;
+  const smokeFinalizeFeedback = `Finalized smoke feedback ${smokeSuffix}`;
+  const smokeOverrideReason = `Super admin smoke override ${smokeSuffix}`;
+  const smokeAdminAdjustReason = `Admin smoke marks override ${smokeSuffix}`;
   let passed = 0;
 
   async function step(name: string, fn: () => Promise<void>): Promise<void> {
@@ -985,9 +1092,11 @@ async function main(): Promise<void> {
       const me = await teacherClient.request("/api/v1/me");
       const meBody = await expectStatus(me, 200, "GET /api/v1/me (teacher)");
       const mePayload = JSON.parse(meBody) as JsonEnvelope<{
+        id: string;
         role: string;
         teacher: { teacherId: string } | null;
       }>;
+      teacherUserId = mePayload.data.id;
       assert.equal(mePayload.data.role, "TEACHER");
       assert.equal(mePayload.data.teacher?.teacherId, "TCH-0001");
 
@@ -1340,6 +1449,11 @@ async function main(): Promise<void> {
       ).data;
       assert.equal(withQuestion.questions.length, 1);
       assert.equal(withQuestion.totalPoints, 20);
+      smokeAssignmentQuestionId = withQuestion.questions[0]?.id;
+      assert.ok(
+        smokeAssignmentQuestionId,
+        "created assignment question id should be returned",
+      );
 
       const publishResponse = await teacherClient.request(
         `/api/v1/teacher/assignments/${assignment.id}/publish`,
@@ -1455,6 +1569,517 @@ async function main(): Promise<void> {
       ).data;
       smokeDraftAssignmentId = draftAssignment.id;
       smokeAssignmentIds.push(draftAssignment.id);
+    });
+
+    console.log("\nPhase 5 teacher grading and evaluation");
+    await step("teacher reviews a live submission, recalculates grades, adjusts marks, finalizes, and exports", async () => {
+      assert.ok(seedLabId, "seeded lab id should be loaded");
+      assert.ok(smokeAssignmentId, "smoke assignment id must exist");
+      assert.ok(smokeAssignmentQuestionId, "smoke question id must exist");
+      assert.ok(smokeProblemId, "smoke problem id must exist");
+      assert.ok(teacherUserId, "teacher user id should be loaded");
+
+      const student = await prisma.student.findFirst({
+        where: { user: { email: STUDENT_EMAIL } },
+        select: {
+          id: true,
+          studentId: true,
+          user: { select: { name: true } },
+        },
+      });
+      assert.ok(student, "seeded student profile should exist");
+      smokeStudentId = student.id;
+
+      const testCases = await prisma.testCase.findMany({
+        where: { problemId: smokeProblemId },
+        select: { id: true, isHidden: true },
+      });
+      const visibleCase = testCases.find((entry) => !entry.isHidden);
+      const hiddenCase = testCases.find((entry) => entry.isHidden);
+      assert.ok(
+        visibleCase && hiddenCase,
+        "smoke problem should have visible and hidden test cases",
+      );
+
+      const submission = await prisma.submission.create({
+        data: {
+          studentId: student.id,
+          problemId: smokeProblemId,
+          assignmentQuestionId: smokeAssignmentQuestionId,
+          labId: seedLabId,
+          language: "PYTHON",
+          sourceCode: "print('smoke accepted')",
+          isRunOnly: false,
+          status: "ACCEPTED",
+          stdout: smokeGradedStdout,
+          stderr: smokeGradedStderr,
+          submittedAt: new Date("2026-12-01T10:00:00.000Z"),
+          startedAt: new Date("2026-12-01T10:00:01.000Z"),
+          completedAt: new Date("2026-12-01T10:00:02.000Z"),
+          executionTimeMs: 21,
+          memoryKb: 2048,
+          passedTests: 2,
+          totalTests: 2,
+        },
+      });
+      await prisma.submissionResult.createMany({
+        data: [
+          {
+            submissionId: submission.id,
+            testCaseId: visibleCase.id,
+            order: 1,
+            verdict: "ACCEPTED",
+            isHiddenSnapshot: false,
+            executionTimeMs: 10,
+            memoryKb: 1024,
+            stdout: smokeVisibleResultStdout,
+            stderr: null,
+          },
+          {
+            submissionId: submission.id,
+            testCaseId: hiddenCase.id,
+            order: 2,
+            verdict: "ACCEPTED",
+            isHiddenSnapshot: true,
+            executionTimeMs: 11,
+            memoryKb: 1024,
+            stdout: smokeHiddenResultSecret,
+            stderr: "smoke-hidden-result-stderr",
+          },
+        ],
+      });
+
+      const recalcBody = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/teacher/grades/${student.id}/recalculate?assignmentId=${smokeAssignmentId}`,
+          {
+            method: "POST",
+            headers: { origin: baseUrl, "content-type": "application/json" },
+            body: JSON.stringify({}),
+          },
+        ),
+        200,
+        "POST teacher grade recalculate",
+      );
+      const recalculated = JSON.parse(recalcBody) as JsonEnvelope<{
+        grade: { status: string; autoScore: number; finalScore: number };
+      }>;
+      assert.equal(recalculated.data.grade.status, "AUTO_GRADED");
+      assert.equal(recalculated.data.grade.autoScore, 20);
+      assert.equal(recalculated.data.grade.finalScore, 20);
+
+      const submissionListBody = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/teacher/submissions?assignmentId=${smokeAssignmentId}&status=ACCEPTED&q=${encodeURIComponent("STU-2026-0001")}`,
+        ),
+        200,
+        "GET teacher submissions filtered",
+      );
+      const submissionList = JSON.parse(submissionListBody) as JsonEnvelope<{
+        lab: { id: string };
+        items: Array<{
+          id: string;
+          student: { id: string; name: string };
+          assignment: { id: string } | null;
+        }>;
+      }>;
+      assert.equal(submissionList.data.lab.id, seedLabId);
+      const listedSubmission = submissionList.data.items.find(
+        (entry) => entry.id === submission.id,
+      );
+      assert.ok(listedSubmission, "accepted smoke submission should be listed");
+      assert.equal(listedSubmission.student.id, student.id);
+      assert.equal(listedSubmission.assignment?.id, smokeAssignmentId);
+
+      const submissionDetailRaw = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/teacher/submissions/${submission.id}`,
+        ),
+        200,
+        "GET teacher submission detail",
+      );
+      for (const secret of [
+        smokeHiddenInput.trim(),
+        smokeHiddenOutput.trim(),
+        smokeHiddenResultSecret,
+        smokeGradedStdout,
+        smokeGradedStderr,
+        "isHiddenSnapshot",
+      ]) {
+        assert.ok(
+          !submissionDetailRaw.includes(secret),
+          `teacher submission detail must not expose ${JSON.stringify(secret)}`,
+        );
+      }
+      assert.ok(
+        submissionDetailRaw.includes(smokeVisibleResultStdout),
+        "teacher submission detail should include visible result output",
+      );
+      const submissionDetail = JSON.parse(submissionDetailRaw) as JsonEnvelope<{
+        submission: {
+          id: string;
+          status: string;
+          results: Array<{
+            isHidden: boolean;
+            input?: string | null;
+            stdout?: string | null;
+          }>;
+        };
+        comparison: unknown;
+      }>;
+      assert.equal(submissionDetail.data.submission.id, submission.id);
+      assert.equal(submissionDetail.data.submission.status, "ACCEPTED");
+      assert.equal(submissionDetail.data.comparison, null);
+      assert.equal(submissionDetail.data.submission.results.length, 2);
+      const hiddenResult = submissionDetail.data.submission.results.find(
+        (entry) => entry.isHidden,
+      );
+      assert.ok(hiddenResult, "hidden per-test result metadata should exist");
+      assert.equal(hiddenResult.input ?? null, null);
+      assert.equal(hiddenResult.stdout ?? null, null);
+      const visibleResult = submissionDetail.data.submission.results.find(
+        (entry) => !entry.isHidden,
+      );
+      assert.equal(visibleResult?.stdout, smokeVisibleResultStdout);
+
+      await expectStatus(
+        await teacherClient.request("/api/v1/teacher/submissions/filter-options"),
+        200,
+        "GET teacher submission filter options",
+      );
+
+      const gradebookBody = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/teacher/grades?assignmentId=${smokeAssignmentId}`,
+        ),
+        200,
+        "GET teacher gradebook",
+      );
+      const gradebook = JSON.parse(gradebookBody) as JsonEnvelope<{
+        lab: { id: string };
+        assignment: { id: string; totalPoints: number };
+        items: Array<{
+          studentId: string;
+          status: string;
+          finalScore: number | null;
+        }>;
+      }>;
+      assert.equal(gradebook.data.lab.id, seedLabId);
+      assert.equal(gradebook.data.assignment.totalPoints, 20);
+      const gradebookRow = gradebook.data.items.find(
+        (entry) => entry.studentId === student.id,
+      );
+      assert.ok(gradebookRow, "student should appear in the smoke gradebook");
+      assert.equal(gradebookRow.status, "AUTO_GRADED");
+      assert.equal(gradebookRow.finalScore, 20);
+
+      const analyticsBody = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/teacher/analytics?assignmentId=${smokeAssignmentId}`,
+        ),
+        200,
+        "GET teacher analytics",
+      );
+      const analytics = JSON.parse(analyticsBody) as JsonEnvelope<{
+        lab: { id: string };
+        assignments: Array<{
+          id: string;
+          submissionCount: number;
+          acceptedSubmissionCount: number;
+          gradedStudents: number;
+        }>;
+      }>;
+      assert.equal(analytics.data.lab.id, seedLabId);
+      const analyticsAssignment = analytics.data.assignments.find(
+        (entry) => entry.id === smokeAssignmentId,
+      );
+      assert.ok(analyticsAssignment, "smoke assignment analytics should exist");
+      assert.equal(analyticsAssignment.submissionCount, 1);
+      assert.equal(analyticsAssignment.acceptedSubmissionCount, 1);
+      assert.ok(analyticsAssignment.gradedStudents >= 1);
+
+      const missingCsrfBody = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/teacher/grades/${student.id}/adjust?assignmentId=${smokeAssignmentId}`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              scope: "ASSIGNMENT",
+              newScore: 18,
+              reason: smokeAdjustReason,
+            }),
+          },
+        ),
+        403,
+        "teacher adjust without origin",
+      );
+      assert.equal(
+        (JSON.parse(missingCsrfBody) as ErrorEnvelope).error.code,
+        "CSRF_ORIGIN_MISSING",
+      );
+
+      const adjustBody = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/teacher/grades/${student.id}/adjust?assignmentId=${smokeAssignmentId}`,
+          {
+            method: "POST",
+            headers: { origin: baseUrl, "content-type": "application/json" },
+            body: JSON.stringify({
+              scope: "ASSIGNMENT",
+              newScore: 18,
+              reason: smokeAdjustReason,
+            }),
+          },
+        ),
+        200,
+        "POST teacher adjust marks",
+      );
+      const adjusted = JSON.parse(adjustBody) as JsonEnvelope<{
+        gradeId: string;
+        grade: { status: string; finalScore: number };
+      }>;
+      assert.equal(adjusted.data.grade.status, "NEEDS_REVIEW");
+      assert.equal(adjusted.data.grade.finalScore, 18);
+      assert.equal(
+        await prisma.auditLog.count({
+          where: {
+            action: "GRADE_MARKS_ADJUSTED",
+            entityId: adjusted.data.gradeId,
+          },
+        }),
+        1,
+        "manual marks adjustment should be audited",
+      );
+
+      await expectStatus(
+        await teacherClient.request(
+          `/api/v1/teacher/grades/${student.id}/feedback?assignmentId=${smokeAssignmentId}`,
+          {
+            method: "POST",
+            headers: { origin: baseUrl, "content-type": "application/json" },
+            body: JSON.stringify({
+              feedback: "Smoke draft feedback before finalization.",
+            }),
+          },
+        ),
+        200,
+        "POST teacher grade feedback",
+      );
+
+      const finalizeBody = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/teacher/grades/${student.id}/finalize?assignmentId=${smokeAssignmentId}`,
+          {
+            method: "POST",
+            headers: { origin: baseUrl, "content-type": "application/json" },
+            body: JSON.stringify({ feedback: smokeFinalizeFeedback }),
+          },
+        ),
+        200,
+        "POST teacher finalize grade",
+      );
+      const finalized = JSON.parse(finalizeBody) as JsonEnvelope<{
+        gradeId: string;
+        grade: { status: string; finalScore: number };
+      }>;
+      assert.equal(finalized.data.grade.status, "REVIEWED");
+      assert.equal(finalized.data.grade.finalScore, 18);
+      const finalizedAudit = await prisma.auditLog.findFirst({
+        where: {
+          action: "GRADE_FINALIZED",
+          entityId: finalized.data.gradeId,
+        },
+      });
+      assert.ok(finalizedAudit, "grade finalization should be audited");
+
+      const lockedAdjustBody = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/teacher/grades/${student.id}/adjust?assignmentId=${smokeAssignmentId}`,
+          {
+            method: "POST",
+            headers: { origin: baseUrl, "content-type": "application/json" },
+            body: JSON.stringify({
+              scope: "ASSIGNMENT",
+              newScore: 17,
+              reason: "Late change after finalization",
+            }),
+          },
+        ),
+        409,
+        "teacher adjust after finalization",
+      );
+      assert.equal(
+        (JSON.parse(lockedAdjustBody) as ErrorEnvelope).error.code,
+        "GRADE_FINALIZED",
+      );
+
+      const pageChecks: Array<[string, string[]]> = [
+        [
+          `/teacher/submissions?assignmentId=${smokeAssignmentId}`,
+          ["Submissions", smokeAssignmentTitle, smokeProblemTitle],
+        ],
+        [
+          `/teacher/submissions/${submission.id}`,
+          [
+            "Submission overview",
+            "Source code",
+            "Test results",
+            smokeProblemTitle,
+          ],
+        ],
+        [
+          `/teacher/grades?assignmentId=${smokeAssignmentId}`,
+          ["Gradebook", smokeAssignmentTitle, student.user.name],
+        ],
+        [
+          `/teacher/grades/${student.id}?assignmentId=${smokeAssignmentId}`,
+          ["Grade summary", smokeAssignmentTitle, student.user.name],
+        ],
+        [
+          `/teacher/analytics?assignmentId=${smokeAssignmentId}`,
+          ["Analytics", smokeAssignmentTitle, "Completion rate"],
+        ],
+      ];
+      for (const [path, markers] of pageChecks) {
+        const response = await teacherClient.request(path);
+        const body = await expectStatus(response, 200, `GET ${path}`);
+        assert.match(
+          response.headers.get("content-type") ?? "",
+          /text\/html/i,
+          `${path} should render HTML`,
+        );
+        for (const marker of markers) {
+          assert.ok(
+            body.includes(marker),
+            `${path} should include ${JSON.stringify(marker)}`,
+          );
+        }
+        for (const secret of [
+          smokeHiddenInput.trim(),
+          smokeHiddenOutput.trim(),
+          smokeHiddenResultSecret,
+          smokeGradedStdout,
+          smokeGradedStderr,
+        ]) {
+          assert.ok(
+            !body.includes(secret),
+            `${path} must not expose ${JSON.stringify(secret)}`,
+          );
+        }
+      }
+
+      const resultsCsvResponse = await teacherClient.request(
+        `/api/v1/teacher/exports?type=assignment-results&format=csv&assignmentId=${smokeAssignmentId}`,
+      );
+      assert.equal(resultsCsvResponse.status, 200, "assignment results CSV");
+      assert.match(
+        resultsCsvResponse.headers.get("content-type") ?? "",
+        /text\/csv/i,
+      );
+      assert.match(
+        resultsCsvResponse.headers.get("content-disposition") ?? "",
+        /^attachment; filename=".+\.csv"$/,
+      );
+      const resultsCsvBytes = new Uint8Array(
+        await resultsCsvResponse.arrayBuffer(),
+      );
+      assert.ok(
+        resultsCsvBytes[0] === 0xef &&
+          resultsCsvBytes[1] === 0xbb &&
+          resultsCsvBytes[2] === 0xbf,
+        "assignment results CSV should include a UTF-8 BOM",
+      );
+      const resultsCsv = new TextDecoder("utf-8", {
+        ignoreBOM: true,
+      }).decode(resultsCsvBytes);
+      assert.ok(resultsCsv.includes("Student ID,Roll Number,Student Name"));
+      assert.ok(resultsCsv.includes(student.studentId));
+      assert.ok(resultsCsv.includes(student.user.name));
+      assert.ok(resultsCsv.includes("REVIEWED"));
+      for (const secret of [
+        smokeHiddenInput.trim(),
+        smokeHiddenOutput.trim(),
+        smokeHiddenResultSecret,
+      ]) {
+        assert.ok(
+          !resultsCsv.includes(secret),
+          "assignment results export must not expose hidden tests",
+        );
+      }
+      assert.ok(
+        (await prisma.auditLog.count({
+          where: {
+            action: "ASSIGNMENT_RESULTS_EXPORTED",
+            entityId: smokeAssignmentId,
+          },
+        })) >= 1,
+        "assignment results export should be audited",
+      );
+
+      const resultsPdfResponse = await teacherClient.request(
+        `/api/v1/teacher/exports?type=assignment-results&format=pdf&assignmentId=${smokeAssignmentId}`,
+      );
+      assert.equal(resultsPdfResponse.status, 200, "assignment results PDF");
+      assert.match(
+        resultsPdfResponse.headers.get("content-type") ?? "",
+        /application\/pdf/i,
+      );
+      assert.match(
+        resultsPdfResponse.headers.get("content-disposition") ?? "",
+        /^attachment; filename=".+\.pdf"$/,
+      );
+      const resultsPdfText = new TextDecoder("latin1").decode(
+        new Uint8Array(await resultsPdfResponse.arrayBuffer()),
+      );
+      assert.ok(resultsPdfText.startsWith("%PDF-1.4"));
+      assert.ok(resultsPdfText.includes("Assignment Results"));
+      assert.ok(resultsPdfText.includes(smokeAssignmentTitle));
+      for (const secret of [
+        smokeHiddenInput.trim(),
+        smokeHiddenOutput.trim(),
+        smokeHiddenResultSecret,
+      ]) {
+        assert.ok(
+          !resultsPdfText.includes(secret),
+          "assignment results PDF must not expose hidden tests",
+        );
+      }
+
+      const labCsvResponse = await teacherClient.request(
+        "/api/v1/teacher/exports?type=lab-performance&format=csv",
+      );
+      assert.equal(labCsvResponse.status, 200, "lab performance CSV");
+      assert.match(
+        labCsvResponse.headers.get("content-type") ?? "",
+        /text\/csv/i,
+      );
+      const labCsv = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+        new Uint8Array(await labCsvResponse.arrayBuffer()),
+      );
+      assert.ok(labCsv.includes("Completion Rate %"));
+      assert.ok(labCsv.includes(smokeAssignmentTitle));
+      for (const secret of [
+        smokeHiddenInput.trim(),
+        smokeHiddenOutput.trim(),
+        smokeHiddenResultSecret,
+      ]) {
+        assert.ok(
+          !labCsv.includes(secret),
+          "lab performance export must not expose hidden tests",
+        );
+      }
+      const labExportAudit = await prisma.auditLog.findFirst({
+        where: {
+          action: "LAB_PERFORMANCE_EXPORTED",
+          entityId: seedLabId,
+          actorId: teacherUserId,
+        },
+        orderBy: { createdAt: "desc" },
+        select: { id: true },
+      });
+      assert.ok(labExportAudit, "lab performance export should be audited");
+      smokeAuditLogIds.push(labExportAudit.id);
     });
 
     await step("teacher logout clears the session", async () => {
@@ -1603,6 +2228,199 @@ async function main(): Promise<void> {
             entry.action === "PROBLEM_OVERRIDE_UPDATED",
         ),
         "problem override should be audited",
+      );
+    });
+
+    console.log("\nPhase 5 super admin grade oversight and overrides");
+    await step("super admin inspects grades, overrides finalized marks with an audit trail, and loads grade pages", async () => {
+      assert.ok(adminId, "admin id should be loaded");
+      assert.ok(seedLabId, "seeded lab id should be loaded");
+      assert.ok(smokeAssignmentId, "smoke assignment id must exist");
+      assert.ok(smokeStudentId, "smoke student id must exist");
+
+      const adminListRaw = await expectStatus(
+        await adminClient.request(
+          `/api/v1/admin/grades?assignmentId=${smokeAssignmentId}&q=STU-2026-0001`,
+        ),
+        200,
+        "GET admin grades",
+      );
+      const adminList = JSON.parse(adminListRaw) as JsonEnvelope<
+        Array<{
+          id: string;
+          status: string;
+          autoScore: number;
+          finalScore: number;
+          student: {
+            id: string;
+            studentId: string;
+            user: { name: string };
+          };
+          assignment: { id: string; title: string; lab: { id: string } };
+        }>
+      >;
+      const listedGrade = adminList.data.find(
+        (entry) =>
+          entry.student.id === smokeStudentId &&
+          entry.assignment.id === smokeAssignmentId,
+      );
+      assert.ok(listedGrade, "smoke grade should be listed for super admin");
+      assert.equal(listedGrade.status, "REVIEWED");
+      assert.equal(listedGrade.autoScore, 20);
+      assert.equal(listedGrade.finalScore, 18);
+      assert.equal(listedGrade.assignment.lab.id, seedLabId);
+
+      const adminDetailRaw = await expectStatus(
+        await adminClient.request(
+          `/api/v1/admin/grades/${smokeStudentId}?assignmentId=${smokeAssignmentId}`,
+        ),
+        200,
+        "GET admin grade detail",
+      );
+      const adminDetail = JSON.parse(adminDetailRaw) as JsonEnvelope<{
+        assignment: { id: string; labId: string; lab: { id: string } };
+        student: { id: string };
+        grade: {
+          id: string;
+          status: string;
+          autoScore: number;
+          finalScore: number;
+          feedback: string | null;
+          adjustments: Array<{
+            reason: string;
+            previousScore: number;
+            newScore: number;
+          }>;
+        };
+        questions: Array<{
+          assignmentQuestionId: string;
+          autoScore: number;
+          finalScore: number;
+        }>;
+      }>;
+      assert.equal(adminDetail.data.assignment.id, smokeAssignmentId);
+      assert.equal(adminDetail.data.assignment.lab.id, seedLabId);
+      assert.equal(adminDetail.data.student.id, smokeStudentId);
+      assert.equal(adminDetail.data.grade.status, "REVIEWED");
+      assert.equal(adminDetail.data.grade.finalScore, 18);
+      assert.equal(adminDetail.data.grade.feedback, smokeFinalizeFeedback);
+      assert.ok(
+        adminDetail.data.grade.adjustments.some(
+          (entry) =>
+            entry.reason === smokeAdjustReason &&
+            entry.previousScore === 20 &&
+            entry.newScore === 18,
+        ),
+        "grade detail should expose the audited manual adjustment",
+      );
+
+      const adminPageChecks: Array<[string, string[]]> = [
+        [
+          `/admin/grades?assignmentId=${smokeAssignmentId}`,
+          ["Grades", smokeAssignmentTitle, "STU-2026-0001"],
+        ],
+        [
+          `/admin/grades/${smokeStudentId}?assignmentId=${smokeAssignmentId}`,
+          [
+            "Super-admin override mode",
+            "Grade summary",
+            smokeAssignmentTitle,
+            smokeFinalizeFeedback,
+          ],
+        ],
+      ];
+      for (const [path, markers] of adminPageChecks) {
+        const response = await adminClient.request(path);
+        const body = await expectStatus(response, 200, `GET ${path}`);
+        assert.match(
+          response.headers.get("content-type") ?? "",
+          /text\/html/i,
+          `${path} should render HTML`,
+        );
+        for (const marker of markers) {
+          assert.ok(
+            body.includes(marker),
+            `${path} should include ${JSON.stringify(marker)}`,
+          );
+        }
+        for (const secret of [
+          smokeHiddenInput.trim(),
+          smokeHiddenOutput.trim(),
+          smokeHiddenResultSecret,
+        ]) {
+          assert.ok(
+            !body.includes(secret),
+            `${path} must not expose ${JSON.stringify(secret)}`,
+          );
+        }
+      }
+
+      const adminAdjustUrl = `/api/v1/admin/grades/${smokeStudentId}/adjust?assignmentId=${smokeAssignmentId}`;
+      const missingOverrideReasonBody = await expectStatus(
+        await adminClient.request(adminAdjustUrl, {
+          method: "POST",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({
+            scope: "ASSIGNMENT",
+            newScore: 19,
+            reason: smokeAdminAdjustReason,
+          }),
+        }),
+        422,
+        "POST admin override without reason",
+      );
+      assert.equal(
+        (JSON.parse(missingOverrideReasonBody) as ErrorEnvelope).error.code,
+        "OVERRIDE_REASON_REQUIRED",
+      );
+
+      const overrideBody = await expectStatus(
+        await adminClient.request(adminAdjustUrl, {
+          method: "POST",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({
+            scope: "ASSIGNMENT",
+            newScore: 19,
+            reason: smokeAdminAdjustReason,
+            overrideReason: smokeOverrideReason,
+          }),
+        }),
+        200,
+        "POST admin grade override",
+      );
+      const override = JSON.parse(overrideBody) as JsonEnvelope<{
+        gradeId: string;
+        grade: { status: string; finalScore: number };
+      }>;
+      assert.equal(override.data.grade.status, "REVIEWED");
+      assert.equal(override.data.grade.finalScore, 19);
+      const overrideAudit = await prisma.auditLog.findFirst({
+        where: {
+          action: "GRADE_OVERRIDE_MARKS_ADJUSTED",
+          entityId: override.data.gradeId,
+        },
+      });
+      assert.ok(overrideAudit, "override adjustment should be audited");
+      assert.equal(overrideAudit.actorId, adminId);
+      const overrideMetadata = overrideAudit.metadata as Record<
+        string,
+        unknown
+      >;
+      assert.equal(overrideMetadata.previousMarks, 18);
+      assert.equal(overrideMetadata.updatedMarks, 19);
+      assert.equal(overrideMetadata.reason, smokeAdminAdjustReason);
+      assert.equal(overrideMetadata.overrideReason, smokeOverrideReason);
+
+      const teacherGradesDeniedBody = await expectStatus(
+        await adminClient.request(
+          `/api/v1/teacher/grades?assignmentId=${smokeAssignmentId}`,
+        ),
+        403,
+        "GET teacher grades as super admin",
+      );
+      assert.equal(
+        (JSON.parse(teacherGradesDeniedBody) as ErrorEnvelope).error.code,
+        "FORBIDDEN",
       );
     });
 
@@ -1883,6 +2701,240 @@ async function main(): Promise<void> {
         "GET unknown student submission",
       );
       assert.equal((JSON.parse(missingBody) as ErrorEnvelope).error.code, "NOT_FOUND");
+    });
+
+    await step("student evaluation reveals only own finalized grade with no hidden tests or internal notes", async () => {
+      assert.ok(smokeAssignmentId, "smoke assignment id must exist");
+      assert.ok(smokeDraftAssignmentId, "smoke draft assignment id must exist");
+      assert.ok(smokeStudentId, "smoke student id must exist");
+
+      const forbiddenPaths = [
+        `/api/v1/teacher/grades?assignmentId=${smokeAssignmentId}`,
+        "/api/v1/teacher/submissions",
+        "/api/v1/teacher/analytics",
+        "/api/v1/teacher/exports?type=lab-performance&format=csv",
+        "/api/v1/admin/grades",
+      ];
+      for (const path of forbiddenPaths) {
+        const response = await studentClient.request(path);
+        const body = await expectStatus(response, 403, `GET ${path} as student`);
+        assert.equal(
+          (JSON.parse(body) as ErrorEnvelope).error.code,
+          "FORBIDDEN",
+        );
+      }
+      const adjustBlockBody = await expectStatus(
+        await studentClient.request(
+          `/api/v1/teacher/grades/${smokeStudentId}/adjust?assignmentId=${smokeAssignmentId}`,
+          {
+            method: "POST",
+            headers: { origin: baseUrl, "content-type": "application/json" },
+            body: JSON.stringify({
+              scope: "ASSIGNMENT",
+              newScore: 20,
+              reason: "student must not adjust marks",
+            }),
+          },
+        ),
+        403,
+        "POST teacher adjust as student",
+      );
+      assert.equal(
+        (JSON.parse(adjustBlockBody) as ErrorEnvelope).error.code,
+        "FORBIDDEN",
+      );
+
+      const sensitiveMarkers = [
+        smokeHiddenInput.trim(),
+        smokeHiddenOutput.trim(),
+        smokeHiddenResultSecret,
+        smokeGradedStdout,
+        smokeGradedStderr,
+        smokeAdjustReason,
+        smokeAdminAdjustReason,
+        smokeOverrideReason,
+        "print('smoke accepted')",
+      ];
+
+      const listRaw = await expectStatus(
+        await studentClient.request("/api/v1/student/grades?page=1&pageSize=20"),
+        200,
+        "GET /api/v1/student/grades",
+      );
+      for (const secret of sensitiveMarkers) {
+        assert.ok(
+          !listRaw.includes(secret),
+          `student grades API must not expose ${JSON.stringify(secret)}`,
+        );
+      }
+      const gradeList = JSON.parse(listRaw) as JsonEnvelope<{
+        student: { id: string; studentId: string };
+        items: Array<{
+          id: string;
+          assignmentId: string;
+          assignmentTitle: string;
+          status: string;
+          marksVisible: boolean;
+          totalPoints: number;
+          finalScore: number | null;
+          autoScore: number | null;
+          feedback: string | null;
+          gradingMethod: string | null;
+        }>;
+      }>;
+      assert.equal(gradeList.data.student.id, smokeStudentId);
+      assert.equal(gradeList.data.student.studentId, "STU-2026-0001");
+      const listedGrade = gradeList.data.items.find(
+        (entry) => entry.assignmentId === smokeAssignmentId,
+      );
+      assert.ok(listedGrade, "own finalized smoke grade should be listed");
+      assert.equal(listedGrade.assignmentTitle, smokeAssignmentTitle);
+      assert.equal(listedGrade.status, "REVIEWED");
+      assert.equal(listedGrade.marksVisible, true);
+      assert.equal(listedGrade.totalPoints, 20);
+      assert.equal(listedGrade.finalScore, 19);
+      assert.equal(listedGrade.autoScore, 20);
+      assert.equal(listedGrade.feedback, smokeFinalizeFeedback);
+      assert.equal(listedGrade.gradingMethod, "MANUAL");
+
+      const detailRaw = await expectStatus(
+        await studentClient.request(
+          `/api/v1/student/grades/${smokeAssignmentId}`,
+        ),
+        200,
+        "GET /api/v1/student/grades/[assignmentId]",
+      );
+      for (const secret of sensitiveMarkers) {
+        assert.ok(
+          !detailRaw.includes(secret),
+          `student evaluation API must not expose ${JSON.stringify(secret)}`,
+        );
+      }
+      const evaluation = JSON.parse(detailRaw) as JsonEnvelope<{
+        student: { id: string };
+        grade: {
+          assignmentId: string;
+          status: string;
+          marksVisible: boolean;
+          totalPoints: number;
+          finalScore: number | null;
+          autoScore: number | null;
+          feedback: string | null;
+          history: Array<{
+            type: string;
+            score: number;
+            previousScore?: number;
+            reason?: string;
+            adjustedBy?: string;
+          }>;
+        };
+        questions: Array<{
+          assignmentQuestionId: string;
+          points: number;
+          finalScore: number | null;
+          attempts: number;
+          acceptedAttempts: number;
+        }>;
+      }>;
+      assert.equal(evaluation.data.student.id, smokeStudentId);
+      assert.equal(evaluation.data.grade.assignmentId, smokeAssignmentId);
+      assert.equal(evaluation.data.grade.status, "REVIEWED");
+      assert.equal(evaluation.data.grade.marksVisible, true);
+      assert.equal(evaluation.data.grade.finalScore, 19);
+      assert.equal(evaluation.data.grade.autoScore, 20);
+      assert.equal(evaluation.data.grade.feedback, smokeFinalizeFeedback);
+      assert.ok(
+        evaluation.data.grade.history.some(
+          (entry) => entry.type === "AUTO" && entry.score === 20,
+        ),
+        "automatic grade should appear separately in history",
+      );
+      assert.ok(
+        evaluation.data.grade.history.some(
+          (entry) =>
+            entry.type === "MANUAL" &&
+            entry.previousScore === 20 &&
+            entry.score === 18,
+        ),
+        "teacher manual adjustment should appear in history",
+      );
+      assert.ok(
+        evaluation.data.grade.history.some(
+          (entry) =>
+            entry.type === "MANUAL" &&
+            entry.previousScore === 18 &&
+            entry.score === 19,
+        ),
+        "super admin override should appear in history",
+      );
+      for (const entry of evaluation.data.grade.history) {
+        assert.equal(entry.reason, undefined);
+        assert.equal(entry.adjustedBy, undefined);
+      }
+      assert.equal(evaluation.data.questions.length, 1);
+      assert.equal(evaluation.data.questions[0]?.points, 20);
+      assert.equal(evaluation.data.questions[0]?.finalScore, 20);
+      assert.equal(evaluation.data.questions[0]?.attempts, 1);
+      assert.equal(evaluation.data.questions[0]?.acceptedAttempts, 1);
+
+      const draftGradeBody = await expectStatus(
+        await studentClient.request(
+          `/api/v1/student/grades/${smokeDraftAssignmentId}`,
+        ),
+        404,
+        "GET draft assignment evaluation as student",
+      );
+      assert.equal(
+        (JSON.parse(draftGradeBody) as ErrorEnvelope).error.code,
+        "NOT_FOUND",
+      );
+      const unknownGradeBody = await expectStatus(
+        await studentClient.request(`/api/v1/student/grades/${randomUUID()}`),
+        404,
+        "GET unknown assignment evaluation as student",
+      );
+      assert.equal(
+        (JSON.parse(unknownGradeBody) as ErrorEnvelope).error.code,
+        "NOT_FOUND",
+      );
+
+      const pageChecks: Array<[string, string[]]> = [
+        [
+          "/student/grades",
+          ["My grades", smokeAssignmentTitle, "STU-2026-0001", "Finalized"],
+        ],
+        [
+          `/student/grades/${smokeAssignmentId}`,
+          [
+            smokeAssignmentTitle,
+            "Evaluation summary",
+            "Grade history",
+            "Question breakdown",
+            smokeFinalizeFeedback,
+          ],
+        ],
+      ];
+      for (const [path, markers] of pageChecks) {
+        const response = await studentClient.request(path);
+        const body = await expectStatus(response, 200, `GET ${path}`);
+        assert.match(
+          response.headers.get("content-type") ?? "",
+          /text\/html/i,
+          `${path} should render HTML`,
+        );
+        for (const marker of markers) {
+          assert.ok(
+            body.includes(marker),
+            `${path} should include ${JSON.stringify(marker)}`,
+          );
+        }
+        for (const secret of sensitiveMarkers) {
+          assert.ok(
+            !body.includes(secret),
+            `${path} must not expose ${JSON.stringify(secret)}`,
+          );
+        }
+      }
     });
 
     await step("student submission endpoints enforce guards and queue availability", async () => {
@@ -2271,7 +3323,11 @@ async function main(): Promise<void> {
     });
   } finally {
     await cleanupThrowawayUser(throwawayUserId, throwawayEmail);
-    await cleanupSmokeTeaching(smokeAssignmentIds, smokeProblemIds);
+    await cleanupSmokeTeaching(
+      smokeAssignmentIds,
+      smokeProblemIds,
+      smokeAuditLogIds,
+    );
     await cleanupSmokeDepartment(smokeDepartmentId);
     const rateLimitUserIds = [adminId, studentUserId, throwawayUserId].filter(
       (id): id is string => typeof id === "string",

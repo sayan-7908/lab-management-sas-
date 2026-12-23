@@ -4,6 +4,7 @@ import { prisma } from "@/server/db/prisma";
 import { pageMeta } from "@/server/services/admin/shared";
 import type { TeacherRosterQuery } from "@/lib/validations/teaching";
 import { getTeacherDashboardData } from "@/server/services/dashboard";
+import { getTeacherLabSubmissionMetrics } from "@/server/services/grading/analytics";
 import {
   requireTeacherLabScope,
   resolveTeacherLabScope,
@@ -55,16 +56,16 @@ export interface TeacherWorkspaceOverview {
     updatedAt: Date;
   }>;
   submissions: {
-    available: false;
-    pendingEvaluation: null;
-    completionRate: null;
-    averagePerformance: null;
+    available: boolean;
+    pendingEvaluation: number;
+    completionRate: number;
+    averagePerformance: number | null;
     note: string;
   };
 }
 
 const SUBMISSIONS_NOTE =
-  "Submission, pending-evaluation, completion, and performance metrics arrive with the Phase 4 judge and Phase 5 grading workflows. No placeholder numbers are shown.";
+  "Live metrics calculated from submissions, accepted question credit, and grading records in your assigned lab.";
 
 export async function getTeacherWorkspaceOverview(
   userId: string,
@@ -97,10 +98,10 @@ export async function getTeacherWorkspaceOverview(
       recentProblems: [],
       submissions: {
         available: false,
-        pendingEvaluation: null,
-        completionRate: null,
+        pendingEvaluation: 0,
+        completionRate: 0,
         averagePerformance: null,
-        note: SUBMISSIONS_NOTE,
+        note: "No active lab is assigned to your teacher account.",
       },
     };
   }
@@ -119,6 +120,7 @@ export async function getTeacherWorkspaceOverview(
     upcomingRows,
     recentAssignmentRows,
     recentProblemRows,
+    submissionMetrics,
   ] = await Promise.all([
     prisma.labEnrollment.count({ where: { labId, status: "ACTIVE" } }),
     prisma.labEnrollment.count({ where: { labId } }),
@@ -179,6 +181,7 @@ export async function getTeacherWorkspaceOverview(
         updatedAt: true,
       },
     }),
+    getTeacherLabSubmissionMetrics(labId),
   ]);
 
   const assignmentCounts = { DRAFT: 0, PUBLISHED: 0, ARCHIVED: 0 };
@@ -236,10 +239,10 @@ export async function getTeacherWorkspaceOverview(
     })),
     recentProblems: recentProblemRows,
     submissions: {
-      available: false,
-      pendingEvaluation: null,
-      completionRate: null,
-      averagePerformance: null,
+      available: true,
+      pendingEvaluation: submissionMetrics.pendingEvaluation,
+      completionRate: submissionMetrics.completionRate,
+      averagePerformance: submissionMetrics.averagePerformance,
       note: SUBMISSIONS_NOTE,
     },
   };
@@ -509,14 +512,34 @@ export async function getTeacherSubmissionsOverview(userId: string) {
         startAt: true,
         dueAt: true,
         batches: { select: { batchId: true } },
-        questions: { select: { points: true } },
+        questions: { select: { id: true, points: true } },
       },
     }),
     prisma.labEnrollment.findMany({
       where: { labId: scope.lab.id, status: "ACTIVE" },
-      select: { batchId: true },
+      select: { studentId: true, batchId: true },
     }),
   ]);
+  const assignmentIds = assignments.map((assignment) => assignment.id);
+  const [submissions, grades] = assignmentIds.length > 0
+    ? await Promise.all([
+        prisma.submission.findMany({
+          where: {
+            isRunOnly: false,
+            assignmentQuestion: { assignmentId: { in: assignmentIds } },
+          },
+          select: {
+            studentId: true,
+            status: true,
+            assignmentQuestion: { select: { assignmentId: true } },
+          },
+        }),
+        prisma.assignmentGrade.findMany({
+          where: { assignmentId: { in: assignmentIds } },
+          select: { assignmentId: true, status: true },
+        }),
+      ])
+    : [[], []];
   const activeBatchCounts = new Map<string, number>();
   for (const enrollment of enrollments) {
     activeBatchCounts.set(
@@ -524,12 +547,12 @@ export async function getTeacherSubmissionsOverview(userId: string) {
       (activeBatchCounts.get(enrollment.batchId) ?? 0) + 1,
     );
   }
-  const activeStudents = enrollments.length;
+  const activeStudents = new Set(enrollments.map((entry) => entry.studentId)).size;
   return {
     lab: scope.lab,
-    submissionsAvailable: false as const,
-    gradesAvailable: false as const,
-    note: "Submission review and grading will be enabled once the Phase 4 submission pipeline and Phase 5 gradebook are available. Only live assignment and roster data is shown here.",
+    submissionsAvailable: true as const,
+    gradesAvailable: true as const,
+    note: "Live submission counts, evaluation backlog, and assignment readiness calculated from the lab's current data.",
     assignments: assignments.map((assignment) => {
       const batchIds = assignment.batches.map((entry) => entry.batchId);
       const targetedStudents =
@@ -539,6 +562,12 @@ export async function getTeacherSubmissionsOverview(userId: string) {
               (sum, batchId) => sum + (activeBatchCounts.get(batchId) ?? 0),
               0,
             );
+      const assignmentSubmissions = submissions.filter(
+        (entry) => entry.assignmentQuestion?.assignmentId === assignment.id,
+      );
+      const assignmentGrades = grades.filter(
+        (entry) => entry.assignmentId === assignment.id,
+      );
       return {
         id: assignment.id,
         title: assignment.title,
@@ -552,6 +581,16 @@ export async function getTeacherSubmissionsOverview(userId: string) {
         ),
         batchCount: batchIds.length,
         targetedStudents,
+        submissionCount: assignmentSubmissions.length,
+        acceptedSubmissionCount: assignmentSubmissions.filter(
+          (entry) => entry.status === "ACCEPTED",
+        ).length,
+        gradedStudents: assignmentGrades.filter(
+          (entry) => entry.status !== "PENDING",
+        ).length,
+        pendingReview: assignmentGrades.filter(
+          (entry) => entry.status === "NEEDS_REVIEW" || entry.status === "PENDING",
+        ).length,
       };
     }),
   };

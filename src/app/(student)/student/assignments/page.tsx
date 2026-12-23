@@ -80,6 +80,20 @@ export default async function StudentAssignmentsPage() {
                     ) : (
                       <Badge variant="info">Upcoming</Badge>
                     )}
+                    {assignment.evaluation ? (
+                      assignment.evaluation.marksVisible &&
+                      assignment.evaluation.finalScore !== null ? (
+                        <Badge variant="success">
+                          Final {assignment.evaluation.finalScore}/
+                          {assignment.totalPoints}
+                          {assignment.evaluation.percentage !== null
+                            ? ` (${assignment.evaluation.percentage}%)`
+                            : ""}
+                        </Badge>
+                      ) : (
+                        <Badge variant="info">Evaluation pending</Badge>
+                      )
+                    ) : null}
                     <Badge variant="outline" className="font-mono">
                       {assignment.lab.code}
                     </Badge>
@@ -107,6 +121,21 @@ export default async function StudentAssignmentsPage() {
                       ? `Late allowed (${assignment.latePenaltyPercent}% penalty)`
                       : "Late submissions not allowed"}
                   </p>
+                  {assignment.evaluation && (
+                    <p className="sm:col-span-2">
+                      {assignment.evaluation.marksVisible
+                        ? `Finalized ${
+                            assignment.evaluation.finalizedAt
+                              ? formatDateTime(assignment.evaluation.finalizedAt)
+                              : ""
+                          }${
+                            assignment.evaluation.feedback
+                              ? ` · Feedback: ${assignment.evaluation.feedback}`
+                              : ""
+                          }`
+                        : "Evaluation in progress — marks and feedback appear after your teacher finalizes it."}
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button asChild size="sm">
@@ -114,6 +143,13 @@ export default async function StudentAssignmentsPage() {
                       Open assignment
                     </Link>
                   </Button>
+                  {assignment.evaluation && (
+                    <Button asChild size="sm" variant="outline">
+                      <Link href={`/student/grades/${assignment.id}`}>
+                        View evaluation
+                      </Link>
+                    </Button>
+                  )}
                   <span className="text-xs text-muted-foreground">
                     {assignment.lab.name}
                     {assignment.course

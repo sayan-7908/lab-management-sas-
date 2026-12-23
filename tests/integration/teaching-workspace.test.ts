@@ -332,11 +332,11 @@ describe("teacher workspace services", () => {
       overview.recentProblems.some((entry) => entry.id === otherLabProblem.id),
     ).toBe(false);
     expect(overview.submissions).toEqual({
-      available: false,
-      pendingEvaluation: null,
-      completionRate: null,
+      available: true,
+      pendingEvaluation: 0,
+      completionRate: 0,
       averagePerformance: null,
-      note: expect.stringContaining("Phase 4"),
+      note: expect.stringContaining("Live metrics"),
     });
 
     // No active lab returns safe empty state without throwing.
@@ -361,9 +361,10 @@ describe("teacher workspace services", () => {
       recentProblems: [],
       submissions: {
         available: false,
-        pendingEvaluation: null,
-        completionRate: null,
+        pendingEvaluation: 0,
+        completionRate: 0,
         averagePerformance: null,
+        note: expect.stringContaining("No active lab"),
       },
     });
     expect(noLab.assignment).toBeNull();
@@ -532,8 +533,8 @@ describe("teacher workspace services", () => {
       world.teacher.user.id,
     );
     expect(submissions.lab.id).toBe(world.lab.id);
-    expect(submissions.submissionsAvailable).toBe(false);
-    expect(submissions.gradesAvailable).toBe(false);
+    expect(submissions.submissionsAvailable).toBe(true);
+    expect(submissions.gradesAvailable).toBe(true);
     expect(submissions.assignments).toHaveLength(7);
     const futureBatchASummary = submissions.assignments.find(
       (entry) => entry.id === futureBatchA.id,
@@ -543,6 +544,10 @@ describe("teacher workspace services", () => {
       totalPoints: 20,
       batchCount: 1,
       targetedStudents: 2,
+      submissionCount: 0,
+      acceptedSubmissionCount: 0,
+      gradedStudents: 0,
+      pendingReview: 0,
     });
     const futureWholeSummary = submissions.assignments.find(
       (entry) => entry.id === futureWhole.id,
@@ -550,6 +555,8 @@ describe("teacher workspace services", () => {
     expect(futureWholeSummary).toMatchObject({
       batchCount: 0,
       targetedStudents: 3,
+      submissionCount: 0,
+      acceptedSubmissionCount: 0,
     });
     expect(
       submissions.assignments.some((entry) => entry.id === otherLabAssignment.id),

@@ -1,6 +1,6 @@
 # College Code Hub — Architecture Proposal
 
-> Status: **approved (Phase 0 complete)**. Phases 1–4 are implemented (Phase 4 accepted and verified locally; live Docker/Judge0 CE validation is pending on a Docker-capable host); Phases 5–7 have not started. See `docs/roadmap.md` for phase gates and verification notes, and [`docs/docker-verification.md`](docker-verification.md) for the prepared (not yet executed) deployment verification runbook.
+> Status: **approved (Phase 0 complete)**. Phases 1–5 are implemented and verified locally (Phases 1–4 accepted; Phase 5 verified 2026-12-23). Live Docker/Compose execution and Judge0 CE runtime validation remain pending on a native Linux Docker host; the partial Windows 11 + WSL2 verification record and WSL2 Isolate blocker are in [`docs/docker-verification.md`](docker-verification.md). Phase 6 has not started. See `docs/roadmap.md` for phase gates and verification notes.
 
 ## 1. Executive Summary
 
@@ -59,7 +59,7 @@ Judge0 requires a Docker-capable host. The recommended production target is a si
 - Judge0 CE services (`server`, `worker`, its database, and its Redis)
 - Caddy or Nginx for TLS and reverse proxying
 
-The deployment target is confirmed as **Docker Compose on a single Linux/Docker host**. `docker-compose.yml` provides `web`, `worker`, `postgres`, `redis`, a one-shot `migrate` service, and the isolated Judge0 CE tier (`judge0-server`, `judge0-worker`, `judge0-db`, `judge0-redis`); `docker-compose.dev.yml` provides PostgreSQL and Redis development services. Only `web` is published to the host; the worker and Judge0 CE are internal-only. The web app must **not** be deployed to a Vercel-only environment unless Judge0 is hosted separately on a Docker-capable server. [`docs/docker-verification.md`](docker-verification.md) contains the step-by-step deployment and verification runbook (prepared; not yet executed).
+The deployment target is confirmed as **Docker Compose on a single Linux/Docker host**. `docker-compose.yml` provides `web`, `worker`, `postgres`, `redis`, a one-shot `migrate` service, and the isolated Judge0 CE tier (`judge0-server`, `judge0-worker`, `judge0-db`, `judge0-redis`); `docker-compose.dev.yml` provides PostgreSQL and Redis development services. Only `web` is published to the host; the worker and Judge0 CE are internal-only. The web app must **not** be deployed to a Vercel-only environment unless Judge0 is hosted separately on a Docker-capable server. [`docs/docker-verification.md`](docker-verification.md) contains the step-by-step deployment and verification runbook and records the partial Windows 11 + WSL2 run; live Judge0 CE execution remains blocked there and must be performed on a native Linux Docker host.
 
 ---
 
@@ -161,9 +161,17 @@ flowchart TB
 2. The API route wrapper checks session/role and same-origin + JSON; the submission service validates source/custom-input sizes, checks problem/assignment access and assignment windows, enforces per-user Run/Submit rate limits, and creates a `Submission` row with status `PENDING` (run-only for Run).
 3. The service enqueues a BullMQ job containing only the submission ID, with `jobId: submissionId` for deduplication; enqueue failure marks the row `SYSTEM_ERROR` and returns `503 SUBMISSION_QUEUE_UNAVAILABLE`.
 4. The separate worker claims the job idempotently (`PENDING → RUNNING` with `startedAt`), loads tests server-side, and calls Judge0 CE over the internal network with bounded execution/output limits.
-5. The worker stores redacted `SubmissionResult` rows, the final verdict, and metadata; it updates `StudentProgress` only for graded (non-run-only) submissions, keeping `SOLVED` once accepted.
+5. The worker stores redacted `SubmissionResult` rows, the final verdict, and metadata; it updates `StudentProgress` only for graded (non-run-only) submissions, keeping `SOLVED` once accepted. For non-run-only assignment submissions, the same transaction also recalculates the student's `AssignmentGrade`/`QuestionGrade` rows (preserving finalized `REVIEWED` grades unless an audited override applies).
 6. Transient failures retry with exponential backoff and reset state from `RUNNING` back to `PENDING`; stale `RUNNING` rows are swept to `SYSTEM_ERROR`.
 7. The client polls the student submission detail endpoint until a terminal status is reached.
+
+**Manual grading, finalization, and override (implemented in Phase 5)**
+
+1. An authorized teacher or super-admin grading API route checks session/user status, role, same-origin/JSON, per-actor rate limit, Zod validation, and UUID params.
+2. The service resolves teacher lab scope from the active `TeacherLabAssignment` (or global super-admin scope), verifies the assignment and student enrollment/targeting, and validates marks against the assignment/question maximum.
+3. Inside one PostgreSQL transaction, the service recalculates automatic credit, appends a `MarksAdjustment` row for mark changes, updates feedback/status/finalization fields, and writes an `AuditLog` entry with previous/updated marks, reason, override reason (when applicable), actor, and timestamp.
+4. Finalization sets `REVIEWED`, `gradedById`, and `finalizedAt`. Teacher changes to a `REVIEWED` grade fail with `409 GRADE_FINALIZED`; only audited Super Admin overrides with `overrideReason` may modify or recalculate finalized grades (`GRADE_OVERRIDE_*` audit actions).
+5. Student evaluation reads return only the student's own grade for a published, targeted assignment; marks, per-question scores, and feedback stay hidden until `REVIEWED`, and internal adjustment reasons/actor IDs are never projected.
 
 **Assignment reminder**
 
@@ -213,7 +221,7 @@ Phase 3 implementation details:
 - Assignment and problem publication require readiness checks (assignment question present, future deadline, starter template, visible and hidden tests, valid execution limits). Once published, assignments are immutable to teachers; problems and test cases are immutable once the problem is published/archived or used in a published assignment; archived content is read-only. Draft assignment and draft unused problem deletion is allowed; otherwise archive is used.
 - Super-admin overrides of locked content require a recorded `overrideReason` and write audit entries such as `ASSIGNMENT_OVERRIDE_UPDATED`, `PROBLEM_OVERRIDE_UPDATED`, and question/test-case override actions. Teacher requests carrying an override reason are rejected.
 - Student assignment endpoints restrict results to published assignments in labs with active enrollment and matching batch targeting (empty targeting means the whole lab). Hidden test cases are filtered at the query level and only a hidden-test count is exposed.
-- Phase 3 pages for submissions and grading explicitly report those workflows as unavailable until Phases 4–5; no synthetic counts are displayed. Phase 4 preserves those teacher placeholders and adds the student workspace and submission engine.
+- Phase 3 pages for submissions and grading explicitly reported those workflows as unavailable until Phases 4–5; no synthetic counts are displayed. Phase 4 preserved those teacher placeholders and added the student workspace and submission engine; Phase 5 replaces the teacher placeholders with real lab-scoped submission review, gradebook, analytics, and export pages/APIs.
 
 Phase 4 implementation details:
 
@@ -224,7 +232,18 @@ Phase 4 implementation details:
 - Run executes visible sample tests or one custom input and never creates/updates progress; Submit executes all visible and hidden tests and only `ACCEPTED` counts as solved in `StudentProgress`.
 - Monaco Editor (`@monaco-editor/react`) powers `src/components/student/workspace.tsx` with per-language starter templates (`src/lib/languages.ts` for Python, C, C++, Java, JavaScript), server-side language IDs, polling, and responsive Problem/Code/Results tabs. On desktop the problem and editor panels are resizable via a pointer-draggable, keyboard-accessible ARIA separator (30%–70%, 5% arrow steps, Home/End bounds, double-click reset) implemented with `src/lib/workspace-split.ts`; mobile keeps the tabbed layout.
 - The Phase 4 migration adds `SubmissionStatus`, `Submission` (`startedAt`, metrics, run-only custom input), `SubmissionResult`, and `StudentProgress` with SQL check constraints and indexes. Hidden-test protection, rate limits, size limits, idempotent claiming, retry reset, and stale-job recovery are covered by unit/integration tests.
-- Docker Compose adds a non-root worker image (`docker/worker.Dockerfile`) and internal-only Judge0 CE 1.13.1 services with a dedicated PostgreSQL database, password-protected Redis, `X-Auth-Token` authentication, telemetry disabled, and Judge0 max limits aligned with the application's validation bounds (`MAX_CPU_TIME_LIMIT=30`, `MAX_WALL_TIME_LIMIT=60`, `MAX_MEMORY_LIMIT=1048576`). Docker/Judge0 execution could not be run in the local verification environment; see `docs/roadmap.md`.
+- Docker Compose adds a non-root worker image (`docker/worker.Dockerfile`) and internal-only Judge0 CE 1.13.1 services with a dedicated PostgreSQL database, password-protected Redis, `X-Auth-Token` authentication, telemetry disabled, and Judge0 max limits aligned with the application's validation bounds (`MAX_CPU_TIME_LIMIT=30`, `MAX_WALL_TIME_LIMIT=60`, `MAX_MEMORY_LIMIT=1048576`). Docker/Judge0 live execution remains unverified; see `docs/roadmap.md` and `docs/docker-verification.md`.
+
+Phase 5 implementation details:
+
+- Teacher-facing grading services live in `src/server/services/grading/`: `teacher-submissions.ts` (lab-scoped submission lists/filter options/detail and same-student comparison), `engine.ts` (automatic question/assignment grading), `grades.ts` (gradebook, grade detail, manual adjustments, feedback, finalization, recalculation, super-admin overrides), `analytics.ts` (teacher analytics), `exports.ts` (CSV/PDF exports), and `student-grades.ts` (student evaluation projection). Shared pure rules are in `src/lib/grading.ts`; Zod contracts are in `src/lib/validations/grading.ts`; grading UI is in `src/components/grading/` (`grade-editor.tsx`, `export-file-button.tsx`).
+- Routes and pages: teacher `/teacher/submissions`, `/teacher/submissions/[id]`, `/teacher/grades`, `/teacher/grades/[studentId]`, `/teacher/analytics`, `/api/v1/teacher/submissions` (+ `filter-options`, `[id]`), `/api/v1/teacher/grades` (+ `[studentId]` detail and `adjust`/`feedback`/`finalize`/`recalculate` mutations), `/api/v1/teacher/analytics`, `/api/v1/teacher/exports`; admin `/admin/grades`, `/admin/grades/[studentId]`, `/api/v1/admin/grades` (+ `[studentId]` detail/mutations); student `/student/grades`, `/student/grades/[assignmentId]`, `/api/v1/student/grades` (+ `[assignmentId]`).
+- Automatic grading semantics: an accepted non-run-only submission linked to an assignment question/student earns credit. The earliest on-time accepted submission (`submittedAt <= dueAt`) is preferred; otherwise the earliest late accepted submission earns `floor(points * (100 - latePenaltyPercent) / 100)` only when `allowLateSubmission` is true. Late accepted submissions on late-disallowed assignments and all non-accepted verdicts earn zero. `AssignmentGrade.autoScore` is the sum of question `autoScore`; question `finalScore` preserves the latest question adjustment else `autoScore`; assignment `finalScore` preserves the latest assignment adjustment else the sum of question `finalScore`s. Recalculation uses a per-assignment/student PostgreSQL advisory transaction lock and upserts question grades so duplicate/concurrent recalculations are idempotent.
+- Recalculation triggers: the judge worker calls `recalculateAssignmentGradeTx` in the same transaction that completes an assignment-linked graded submission; adding/updating/removing assignment questions or changing deadline/late policy triggers recalculation inside the teaching transaction; explicit recalculate actions are audited. `REVIEWED` grades are skipped by automatic recalculation and rejected for teacher mutation (`409 GRADE_FINALIZED`); only Super Admin overrides with a trimmed `overrideReason` (minimum 5 characters) may recalculate/modify finalized grades and are audited with `GRADE_OVERRIDE_*` actions. Removing an assignment question with existing `QuestionGrade` rows or submissions returns `409 QUESTION_HAS_GRADES`.
+- Grade lifecycle: non-finalized automatic recalculation sets `PENDING`/`AUTO_GRADED` to `AUTO_GRADED` (or `PENDING` when no submissions exist) and preserves `NEEDS_REVIEW`; manual marks/feedback set `NEEDS_REVIEW`; finalization sets `REVIEWED`, `gradedById`, and `finalizedAt`. Manual mark/feedback/finalize/recalculate mutations require an adjustment reason (minimum 5 characters) where applicable, validate marks against assignment/question totals, enforce same-origin/JSON/Zod/UUID validation, apply per-actor action rate limits (`120` per 60 seconds by default, injectable limiter with `Retry-After` on 429), and write audit entries (`GRADE_MARKS_ADJUSTED`, `GRADE_FEEDBACK_UPDATED`, `GRADE_FINALIZED`, `GRADE_RECALCULATED`, and Super Admin override variants) with previous/updated marks, reason, overrideReason, actor, and timestamp. `MarksAdjustment` rows are append-only.
+- Teacher submission review: `/api/v1/teacher/submissions` supports `kind=submissions|runs|all`, lab-scoped assignment/student/batch/status/date filters, search, sorting (`submittedAt`, `student`, `status`, `problem`), and pagination; filter options are lab-scoped. Detail responses include source code, timestamps, verdicts, permitted visible/custom-run results, attempt numbering, latest-accepted status, and optional same-student `compareId` comparison. Cross-lab resources and cross-student comparisons return `404`; hidden test inputs/outputs and hidden result stdout/stderr are never exposed; non-run-only submission top-level stdout/stderr is withheld.
+- Student evaluation privacy: student grade list/detail filter to the student's own grade record for published assignments targeted to their active lab enrollment; draft, untargeted, other-lab, and foreign-student records return `404`/are omitted. Student DTOs hide marks, per-question scores, percentages, feedback, and history details until status `REVIEWED`; finalized history includes automatic and manual entries with score/previousScore/timestamp only, never internal reasons or actor IDs. Student assignment detail adds per-question completion (`ACCEPTED`/`ATTEMPTED`/`NOT_STARTED`), attempt/latest-submission metadata, and evaluation feedback when visible; dashboard adds a 14-day daily submissions/accepted activity series in the college timezone while keeping difficulty/acceptance/streak progress.
+- Teacher analytics and exports: `src/server/services/grading/analytics.ts` computes DB-backed lab/assignment/batch/question metrics scoped to the active lab. Assigned students are active lab enrollments matching assignment batches (no batch targets means whole lab); completion means every assignment question has credited accepted credit; accepted rate is accepted assignment-linked non-run-only submissions over total; mark statistics are over graded students. `src/server/services/grading/exports.ts` exports `assignment-results` and `lab-performance` as CSV (UTF-8 BOM + spreadsheet formula protection via `src/lib/csv.ts`) or PDF (dependency-free Helvetica/ASCII generator `src/lib/pdf.ts`, no headless browser), audits `ASSIGNMENT_RESULTS_EXPORTED` / `LAB_PERFORMANCE_EXPORTED`, and returns `404` for cross-lab/unknown assignments. No fake analytics values are used; the unrelated admin analytics placeholder remains explicitly unavailable until later analytics work.
 
 ---
 
@@ -402,7 +421,9 @@ The route guard is an optimization, not the security boundary.
 | View hidden test cases | All | Own lab only | Never |
 | Run/submit code | Yes | Yes, as a preview/test | Accessible problems only |
 | View submissions | All | Students in own lab | Own only |
-| Adjust marks | Yes | Own lab only, with reason | Never |
+| Review lab submissions and gradebook | All labs | Own lab only | Own submissions; own evaluation after finalization |
+| Adjust/finalize marks and feedback | All labs; finalized changes require audited `overrideReason` | Own lab only, within assignment/question maximums, reason required; finalized grades locked | None |
+| Export assignment/lab reports | All lab scopes | Own lab only (CSV/PDF) | None |
 | View audit logs | All | None (own activity can be added later) | None |
 | Leaderboards | All scopes | Own lab/college | Scoped read |
 | Announcements/settings | Full | Read targeted announcements | Read targeted announcements |
@@ -417,6 +438,8 @@ The route guard is an optimization, not the security boundary.
 - A student can only submit to a problem that is public or belongs to one of their published, targeted assignments.
 - Inaccessible resources return `404` where returning `403` would reveal the existence of another lab's or student's data.
 - Server code never trusts a client-provided role, student ID, lab ID, score, or submission status.
+- Teacher grading services resolve active lab scope server-side; explicit assignment/batch/student IDs outside that lab (or outside enrollment/targeting for mutations) return `404`, and cross-student submission comparisons return `404`.
+- Finalized `REVIEWED` grades are locked to teachers (`409 GRADE_FINALIZED`); super-admin overrides require a recorded `overrideReason` and write audit entries. Student grade endpoints scope to the authenticated student's own record and `REVIEWED` state; adjustment reasons, actor IDs, and other students' data are never exposed.
 
 ### CSRF and session protection
 
@@ -425,6 +448,7 @@ The route guard is an optimization, not the security boundary.
 - Cookies use `SameSite=Lax`, `HttpOnly`, and `Secure` in production.
 - Private responses use `Cache-Control: private, no-store`.
 - All state-changing admin/teacher actions are audited with actor, action, entity, before/after metadata, IP, and user agent.
+- Grading mutations additionally enforce per-actor action rate limits and validate marks against configured assignment/question totals; `MarksAdjustment` rows are append-only and paired with audit entries.
 
 ---
 
@@ -508,8 +532,8 @@ Implemented:
 
 Pending external verification:
 
-- Real Judge0 CE execution for all five languages, isolate sandbox/network/resource-limit behavior, and Compose image/service startup on a Docker-capable host remain unverified (`SMOKE_LIVE_EXECUTION=true` exercises live Runs once available).
-- Local verification used injected queue/Judge0 fakes for the default suite and the `503 SUBMISSION_QUEUE_UNAVAILABLE` smoke path because Docker/WSL was unavailable and the default local Redis was 3.0.504. The real Redis/BullMQ path (deduplication, Worker retries/backoff, the actual worker entrypoint, and the `HttpJudge0Client` HTTP contract with `X-Auth-Token`, payload limits, Run/Submit persistence, and stale-row sweep) was verified separately against a temporary Redis 7.4.11 with a mock HTTP Judge0 contract server; that is not live Judge0 CE evidence.
+- Real Judge0 CE execution for all five languages, isolate sandbox/network/resource-limit behavior, and full Compose image/service startup on a Docker-capable host remain unverified. A partial Windows 11 + WSL2 Docker Desktop run on 2026-12-22 verified Compose config, application images/services, migrations, seed, network isolation, Judge0 authentication/configuration/language IDs, and `enable_network` rejection, but live Isolate execution is blocked there by WSL2 cgroup/`/box` behavior (see [`docs/docker-verification.md`](docker-verification.md)). `SMOKE_LIVE_EXECUTION=true` exercises live Runs once available.
+- Local verification used injected queue/Judge0 fakes for the default suite and the `503 SUBMISSION_QUEUE_UNAVAILABLE` smoke path because Docker/WSL was unavailable during Phase 4 development and the default local Redis was 3.0.504. The real Redis/BullMQ path (deduplication, Worker retries/backoff, the actual worker entrypoint, and the `HttpJudge0Client` HTTP contract with `X-Auth-Token`, payload limits, Run/Submit persistence, and stale-row sweep) was verified separately against a temporary Redis 7.4.11 with a mock HTTP Judge0 contract server; that is not live Judge0 CE evidence.
 - Known Judge0 CE 1.13.1 behavior: status 5 is only Time Limit Exceeded, and isolate cgroup OOM kills map to Runtime Error (status 12). There is no distinct memory-exceeded status, so real memory violations surface as `RUNTIME_ERROR`; internal `MEMORY_LIMIT_EXCEEDED` mapping remains defensive. The client clamps memory to Judge0's 2048 KB minimum, and Compose sets Judge0 max limits to match application bounds.
 
 ### Reliability
@@ -560,6 +584,8 @@ Scopes: college, department, lab. Periods: all-time, monthly, weekly. Snapshots 
 - Exports apply the same authorization rules as the UI.
 - CSV cells are sanitized against formula injection.
 - Reports never include hidden test content.
+- Phase 5 implements teacher-scoped `assignment-results` and `lab-performance` exports in CSV and PDF at `/api/v1/teacher/exports`, reachable from `/teacher/grades` and `/teacher/analytics`. CSV uses a UTF-8 BOM and prefixes dangerous cells against formula injection; PDF is generated server-side by `src/lib/pdf.ts` (ASCII/Helvetica tables, pagination, deterministic output). Both audit export actions and reject cross-lab/unknown assignments with `404`.
+- Phase 5 teacher analytics are DB-backed and lab-scoped: active lab students, assignment/batch/question breakdowns, completion (all assignment questions credited), accepted rate (accepted assignment-linked non-run-only submissions / total), graded-student mark averages/highest/lowest, and pending evaluation. No fake or hard-coded metrics are used; the unrelated admin analytics placeholder remains `available: false` outside Phase 5 scope.
 
 ---
 
@@ -624,13 +650,16 @@ Core endpoint groups:
 - `/leaderboard`, `/analytics/...`, `/reports/...`
 - `/notifications`, `/announcements`, `/search`
 - `/admin/audit-logs`, `/admin/settings`, `/health`
+- `/teacher/submissions`, `/teacher/submissions/:id`, `/teacher/submissions/filter-options`
+- `/teacher/grades`, `/teacher/grades/:studentId` (+ `/adjust`, `/feedback`, `/finalize`, `/recalculate`), `/teacher/analytics`, `/teacher/exports`
+- `/admin/grades`, `/admin/grades/:studentId` (+ grading mutations), `/student/grades`, `/student/grades/:assignmentId`
 
 ---
 
 ## 12. Testing and Operations
 
-- **Unit tests:** scoring, leaderboard formula, permission policies, date/deadline logic, validators.
-- **Integration tests:** auth, lab scoping, one-teacher-per-lab, enrollment, grading, hidden-test redaction, exports.
+- **Unit tests:** scoring, leaderboard formula, permission policies, date/deadline logic, validators. Phase 5 adds late-penalty/auto-score/percentage/finalization helpers, grading schemas, and PDF layout/escaping/pagination tests.
+- **Integration tests:** auth, lab scoping, one-teacher-per-lab, enrollment, grading, hidden-test redaction, exports. Phase 5 adds automatic/manual grading, worker recalculation, gradebook/not-submitted coverage, student privacy/REVIEWED gating, DB-backed analytics, CSV/PDF exports, super-admin overrides, audit logs, CSRF/rate limits, and lab-scope denial.
 - **E2E tests:** super admin setup flow, teacher assignment flow, student run/submit flow, manual grading, leaderboard.
 - **Security tests:** IDOR matrix, hidden-test leakage, CSRF origin checks, rate limits, mark tampering, XSS payloads.
 - **CI:** lint, typecheck, unit tests, build, Prisma validation, and integration tests.
@@ -652,7 +681,7 @@ These defaults were approved with the architecture and remain in effect unless e
 6. **Lab enrollment authority:** only the super admin adds/removes students; teachers can view and target batches but cannot change enrollment.
 7. **Problem editing:** published assignment questions/test cases become immutable except for super-admin override, to protect grading integrity.
 8. **Leaderboard weights:** initial formula above, configurable later.
-9. **PDF generation:** server-side React PDF; no headless browser.
+9. **PDF generation:** server-side PDF generation; no headless browser. Phase 5 implements a dependency-free Helvetica/ASCII PDF generator (`src/lib/pdf.ts`) for report tables with pagination.
 10. **Academic data:** seeded demo data will use real database records, not hard-coded UI values.
 
 ---
@@ -661,5 +690,5 @@ These defaults were approved with the architecture and remain in effect unless e
 
 Architecture, database design, and phase plan were approved on 2026-12-19 with the instruction to proceed with **Phase 1 only** using Docker Compose.
 
-- Phases 1–4 are implemented (Phase 4 verified locally; live Docker/Judge0 validation pending) and documented in `docs/roadmap.md`.
-- Phase 5 has not started and requires explicit continuation approval.
+- Phases 1–5 are implemented and documented in `docs/roadmap.md` (Phase 5 verified locally 2026-12-23; live Docker/Judge0 CE validation remains pending on a native Linux Docker host).
+- Phase 6 has not started and requires explicit continuation approval.
