@@ -61,6 +61,10 @@ const envSchema = z.object({
   SUBMISSION_STUCK_TIMEOUT_MS: positiveInt(30_000, 3_600_000, 600_000),
   SUBMISSION_WORKER_CONCURRENCY: positiveInt(1, 50, 4),
   SUBMISSION_SWEEP_INTERVAL_MS: positiveInt(5_000, 3_600_000, 60_000),
+
+  // Phase 6 scheduled maintenance jobs.
+  LEADERBOARD_REBUILD_INTERVAL_MS: positiveInt(5_000, 3_600_000, 300_000),
+  NOTIFICATION_JOB_INTERVAL_MS: positiveInt(5_000, 3_600_000, 60_000),
 });
 
 export type AppEnv = z.infer<typeof envSchema>;

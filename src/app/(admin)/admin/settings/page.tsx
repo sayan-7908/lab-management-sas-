@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { CalendarRange, Info, Settings2 } from "lucide-react";
+import { CalendarRange, Info, Settings2, Trophy } from "lucide-react";
+import { LeaderboardWeightsForm } from "@/components/admin/leaderboard-weights-form";
 import { SettingsForm } from "@/components/admin/settings-form";
 import { PageHeader } from "@/components/shared/page-header";
 import { StatusBadge } from "@/components/shared/status-badge";
@@ -14,6 +15,7 @@ import {
 import { formatDateOnly, formatDateTime } from "@/lib/format";
 import { requireRole } from "@/server/auth/session";
 import { getSystemSettings } from "@/server/services/admin/engagement";
+import { getLeaderboardConfiguration } from "@/server/services/leaderboards";
 
 export const metadata: Metadata = {
   title: "System settings",
@@ -21,7 +23,10 @@ export const metadata: Metadata = {
 
 export default async function AdminSettingsPage() {
   await requireRole("SUPER_ADMIN");
-  const settings = await getSystemSettings();
+  const [settings, leaderboardConfig] = await Promise.all([
+    getSystemSettings(),
+    getLeaderboardConfiguration(),
+  ]);
 
   return (
     <>
@@ -31,34 +36,60 @@ export default async function AdminSettingsPage() {
       />
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Settings2 className="size-4 text-primary" />
-              General settings
-            </CardTitle>
-            <CardDescription>
-              Changes are recorded in the audit log and take effect immediately
-              for new operations.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <SettingsForm
-              formKey={`${settings.updatedAt?.toISOString() ?? "initial"}-${settings.activeSessionId}-${settings.collegeName}-${settings.timezone}`}
-              collegeName={settings.collegeName}
-              timezone={settings.timezone || "Asia/Kolkata"}
-              activeSessionId={settings.activeSessionId}
-              sessions={settings.sessions.map((session) => ({
-                id: session.id,
-                name: session.name,
-                dateRange: `${formatDateOnly(session.startDate)} – ${formatDateOnly(
-                  session.endDate,
-                )}`,
-                isActive: session.isActive,
-              }))}
-            />
-          </CardContent>
-        </Card>
+        <div className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Settings2 className="size-4 text-primary" />
+                General settings
+              </CardTitle>
+              <CardDescription>
+                Changes are recorded in the audit log and take effect immediately
+                for new operations.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <SettingsForm
+                formKey={`${settings.updatedAt?.toISOString() ?? "initial"}-${settings.activeSessionId}-${settings.collegeName}-${settings.timezone}`}
+                collegeName={settings.collegeName}
+                timezone={settings.timezone || "Asia/Kolkata"}
+                activeSessionId={settings.activeSessionId}
+                sessions={settings.sessions.map((session) => ({
+                  id: session.id,
+                  name: session.name,
+                  dateRange: `${formatDateOnly(session.startDate)} – ${formatDateOnly(
+                    session.endDate,
+                  )}`,
+                  isActive: session.isActive,
+                }))}
+              />
+            </CardContent>
+          </Card>
+
+          <Card id="leaderboard-weights">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Trophy className="size-4 text-primary" />
+                Leaderboard scoring weights
+              </CardTitle>
+              <CardDescription>
+                Configure how coding solves, graded assignments, and
+                consistency contribute to leaderboard totals. Changes rebuild
+                all snapshots and are recorded in the audit log.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <LeaderboardWeightsForm
+                formKey={`${leaderboardConfig.weightsUpdatedAt?.toISOString() ?? "default"}-${JSON.stringify(leaderboardConfig.weights)}`}
+                weights={leaderboardConfig.weights}
+                timeZone={leaderboardConfig.timeZone}
+                updatedAt={
+                  leaderboardConfig.weightsUpdatedAt?.toISOString() ?? null
+                }
+              />
+            </CardContent>
+          </Card>
+        </div>
 
         <div className="space-y-6">
           <Card>

@@ -1,10 +1,12 @@
 import {
   Award,
+  Bell,
   BookOpen,
   Building2,
   ChartColumn,
   ClipboardList,
   Code2,
+  FileText,
   FlaskConical,
   GraduationCap,
   LayoutDashboard,
@@ -43,7 +45,10 @@ export const ROLE_NAV: Record<AppRole, NavItem[]> = {
     { label: "Grades", href: "/admin/grades", icon: Award },
     { label: "Problem Bank", href: "/admin/problems", icon: LibraryBig },
     { label: "Analytics", href: "/admin/analytics", icon: ChartColumn },
+    { label: "Leaderboards", href: "/admin/leaderboards", icon: Trophy },
+    { label: "Reports", href: "/admin/reports", icon: FileText },
     { label: "Announcements", href: "/admin/announcements", icon: Megaphone },
+    { label: "Notifications", href: "/notifications", icon: Bell },
     { label: "Audit Logs", href: "/admin/audit-logs", icon: ScrollText },
     { label: "Settings", href: "/admin/settings", icon: Settings },
     { label: "Profile", href: "/admin/profile", icon: UserRound },
@@ -57,7 +62,8 @@ export const ROLE_NAV: Record<AppRole, NavItem[]> = {
     { label: "Submissions", href: "/teacher/submissions", icon: SquareTerminal },
     { label: "Gradebook", href: "/teacher/grades", icon: Award },
     { label: "Analytics", href: "/teacher/analytics", icon: ChartColumn },
-    { label: "Leaderboard", icon: Trophy, phase: "Phase 6" },
+    { label: "Leaderboard", href: "/teacher/leaderboard", icon: Trophy },
+    { label: "Notifications", href: "/notifications", icon: Bell },
     { label: "Profile", href: "/teacher/profile", icon: UserRound },
   ],
   STUDENT: [
@@ -66,7 +72,8 @@ export const ROLE_NAV: Record<AppRole, NavItem[]> = {
     { label: "Assignments", href: "/student/assignments", icon: ClipboardList },
     { label: "Labs", href: "/student/labs", icon: FlaskConical },
     { label: "Grades", href: "/student/grades", icon: Award },
-    { label: "Leaderboard", icon: Trophy, phase: "Phase 6" },
+    { label: "Leaderboard", href: "/student/leaderboard", icon: Trophy },
+    { label: "Notifications", href: "/notifications", icon: Bell },
     { label: "Submissions", href: "/student/submissions", icon: SquareTerminal },
     { label: "Profile", href: "/student/profile", icon: UserRound },
   ],
@@ -83,5 +90,7 @@ export function getCurrentNavLabel(role: AppRole, pathname: string): string {
       item.href &&
       (pathname === item.href || pathname.startsWith(`${item.href}/`)),
   );
-  return match?.label ?? "Workspace";
+  if (match) return match.label;
+  if (pathname === "/search" || pathname.startsWith("/search/")) return "Search";
+  return "Workspace";
 }

@@ -1,6 +1,8 @@
 import type { AnnouncementAudience, Prisma, Role } from "@prisma/client";
 import { NotFoundError, ValidationError } from "@/server/api/errors";
 import { prisma } from "@/server/db/prisma";
+import { markLeaderboardDirty } from "@/server/services/leaderboards";
+import { fanOutAnnouncement } from "@/server/services/notifications";
 import type {
   AnnouncementCreateInput,
   AnnouncementListQuery,
@@ -162,6 +164,7 @@ export async function createAnnouncement(
         },
         tx,
       );
+      await fanOutAnnouncement(announcement.id, { client: tx });
       return announcement;
     });
   } catch (error) {
@@ -234,6 +237,7 @@ export async function updateAnnouncement(
         },
         tx,
       );
+      await fanOutAnnouncement(id, { client: tx });
       return announcement;
     });
   } catch (error) {
@@ -332,7 +336,7 @@ export async function updateSystemSettings(
     ]);
   }
   try {
-    return await prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
       const targetSession = await tx.academicSession.findUnique({
         where: { id: input.activeSessionId },
       });
@@ -413,6 +417,8 @@ export async function updateSystemSettings(
         activeSessionName: targetSession.name,
       };
     });
+    await markLeaderboardDirty();
+    return result;
   } catch (error) {
     rethrowPrismaError(error, "The settings could not be saved.");
   }

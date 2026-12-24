@@ -1,6 +1,6 @@
 # College Code Hub — Database Design
 
-> Status: **Phases 1–5 implemented** in `prisma/schema.prisma` through the five committed migrations (`20261219084629_init_phase1`, `20261219102838_phase2_lab_management`, `20261219110432_phase3_assignments_and_problems`, `20261220120000_phase4_submissions_and_progress`, and `20261222120000_phase5_grading_and_evaluation`). The live schema covers the Phase 1 models (`User`, `Student`, `Teacher`, `Department`, `AcademicSession`, `Semester`, `Batch`, `Course`, `Lab`, `TeacherLabAssignment`, `AuditLog`, `SystemSetting`), the Phase 2 models (`LabBatch`, `LabEnrollment`, `LabSchedule`, `Announcement`), the Phase 3 models (`Assignment`, `AssignmentBatch`, `AssignmentQuestion`, `Problem`, `ProblemTemplate`, `TestCase`), the Phase 4 models (`Submission`, `SubmissionResult`, `StudentProgress`), and the Phase 5 models (`AssignmentGrade`, `QuestionGrade`, `MarksAdjustment`) with their enums (`Difficulty`, `Language`, `ProblemStatus`, `ProblemVisibility`, `AssignmentStatus`, `SubmissionStatus`, `GradeStatus`). The remaining models and enums in this document (`Leaderboard`, `Notification`, and their enums) are the approved design for Phases 6–7 and will be added through committed migrations when those phases begin.
+> Status: **Phases 1–6 implemented** in `prisma/schema.prisma` through the six committed migrations (`20261219084629_init_phase1`, `20261219102838_phase2_lab_management`, `20261219110432_phase3_assignments_and_problems`, `20261220120000_phase4_submissions_and_progress`, `20261222120000_phase5_grading_and_evaluation`, and `20261223120000_phase6_leaderboards_notifications`). The live schema covers the Phase 1 models (`User`, `Student`, `Teacher`, `Department`, `AcademicSession`, `Semester`, `Batch`, `Course`, `Lab`, `TeacherLabAssignment`, `AuditLog`, `SystemSetting`), the Phase 2 models (`LabBatch`, `LabEnrollment`, `LabSchedule`, `Announcement`), the Phase 3 models (`Assignment`, `AssignmentBatch`, `AssignmentQuestion`, `Problem`, `ProblemTemplate`, `TestCase`), the Phase 4 models (`Submission`, `SubmissionResult`, `StudentProgress`), the Phase 5 models (`AssignmentGrade`, `QuestionGrade`, `MarksAdjustment`), and the Phase 6 models (`Leaderboard`, `Notification`) with their enums (`Difficulty`, `Language`, `ProblemStatus`, `ProblemVisibility`, `AssignmentStatus`, `SubmissionStatus`, `GradeStatus`, `LeaderboardScope`, `LeaderboardPeriod`, `NotificationType`). All approved core models are now live; Phase 7 remains hardening/performance/deployment work.
 
 ## 1. Conventions
 
@@ -584,9 +584,9 @@ Append-only manual mark history. A SQL check constraint requires exactly one of 
 |---|---|---|
 | id | UUID | PK |
 | scope | LeaderboardScope | required |
-| scopeId | string | `COLLEGE`, department ID, or lab ID |
+| scopeId | string | `COLLEGE` for college scope, otherwise department UUID or lab UUID |
 | period | LeaderboardPeriod | required |
-| periodKey | string | e.g. `2026-W51`, `2026-12`, `ALL` |
+| periodKey | string | `YYYY-Www` (ISO week in college timezone), `YYYY-MM` (college timezone), or `ALL` |
 | studentId | UUID | FK Student |
 | rank | int | required |
 | points | int | required |
@@ -600,9 +600,9 @@ Append-only manual mark history. A SQL check constraint requires exactly one of 
 | computedAt | datetime | required |
 
 Unique: `(scope, scopeId, period, periodKey, studentId)`.
-Index: `(scope, scopeId, period, periodKey, rank)`.
+Indexes: `(scope, scopeId, period, periodKey, rank)` and `(studentId)`.
 
-This is a rebuildable snapshot. PostgreSQL remains the source of truth.
+This is a rebuildable snapshot. PostgreSQL remains the source of truth; snapshots include every non-deleted student in the resolved scope (including zero-point students) and are replaced atomically per `(scope, scopeId, period, periodKey)` during rebuilds. Rankings use the approved tie-breakers (points, hard solved, medium solved, acceptance rate, earliest last accepted submission, student ID). Redis caches views briefly and carries a dirty marker, but cache loss never changes academic data.
 
 #### Announcement
 
@@ -631,13 +631,15 @@ Index: `(audience, publishedAt)`.
 | type | NotificationType | required |
 | title | string | required |
 | body | text | required |
-| link | string? | internal relative URL |
-| announcementId | UUID? | FK Announcement |
-| dedupeKey | string? | unique, used for reminders |
-| readAt | datetime? | optional |
+| link | string? | internal relative URL (`/...`, not protocol-relative `//...`) |
+| announcementId | UUID? | FK Announcement, SetNull on delete |
+| dedupeKey | string? | unique, non-empty when set, used for idempotent reminders and announcement fan-out |
+| readAt | datetime? | optional; `null` means unread |
 | createdAt | datetime | default now |
 
-Index: `(userId, readAt, createdAt)`.
+Indexes: `(userId, readAt, createdAt)`, `(userId, createdAt)`, and `(announcementId)`.
+
+Notifications are always owned by one user; APIs never return another user's notifications and report foreign/malformed IDs as `404`. `userId` uses `Restrict` so user history is preserved.
 
 #### AuditLog
 
@@ -667,7 +669,7 @@ Append-only. Indexes: `(actorId, createdAt)`, `(entityType, entityId)`, `created
 | description | string? | optional |
 | updatedById | UUID? | FK User |
 
-Examples: college profile, active academic session, college timezone, leaderboard weights, late-penalty defaults, Judge0 language mapping metadata.
+Examples: college profile, active academic session, college timezone (`college.timezone`, invalid/missing falls back to `Asia/Kolkata` for leaderboard windows), leaderboard weights (`leaderboard.weights`, merged with defaults and clamped by `normalizeLeaderboardWeights`), late-penalty defaults, Judge0 language mapping metadata.
 
 ## 5. Critical Constraints and Indexes
 
@@ -719,11 +721,19 @@ Implemented in the Phase 5 migration (`20261222120000_phase5_grading_and_evaluat
 - `AssignmentGrade` and `QuestionGrade` cascade only from `AssignmentGrade` to `QuestionGrade` and use `Restrict` against assignments/students/users to preserve academic history; `gradedById` and `acceptedSubmissionId` are `SetNull` on referenced-user/submission removal. `MarksAdjustment` is append-only and references grades/users with `Restrict`.
 - Service/worker rules calculate question credit from accepted non-run-only assignment submissions, apply late penalties, serialize recalculation with advisory locks, lock `REVIEWED` grades against teacher changes, and require audited super-admin overrides.
 
+Implemented in the Phase 6 migration (`20261223120000_phase6_leaderboards_notifications`):
+
+- `Leaderboard_scope_scopeId_period_periodKey_studentId_key` makes one snapshot row per scope/period/student, and `Leaderboard_scope_scopeId_period_periodKey_rank_idx` plus `Leaderboard_studentId_idx` support ranked reads and student history/recalculation.
+- `Leaderboard_values_check` requires `rank >= 1`, non-negative points/difficulty counts, and `acceptanceRate` between 0 and 100; `Leaderboard_scopeId_periodKey_check` requires non-empty trimmed scope and period keys.
+- `Notification_dedupeKey_key` makes dedupe keys globally unique; `Notification_link_check` allows only null or internal absolute-path links (`/...` but not `//...`); `Notification_dedupeKey_nonempty_check` rejects blank dedupe keys. `Notification` indexes cover `(userId, readAt, createdAt)`, `(userId, createdAt)`, and `(announcementId)`.
+- Foreign keys: `Leaderboard.studentId` and `Notification.userId` use `Restrict`; `Notification.announcementId` uses `SetNull`.
+- Service/worker rules: leaderboard snapshots are rebuildable and atomically replaced per scope/period; weekly/monthly windows use ISO-week and calendar-month boundaries in the configured college timezone; run-only submissions are excluded; notification fan-out and 24h/1h deadline reminders rely on unique dedupe keys and skipDuplicates; report generation never selects hidden tests.
+
 Remaining approved design (later phases):
 
 - All foreign keys use `Restrict` by default where historical academic data must survive. Cascades are limited to genuinely owned transient data such as submission results and question grades inside an assignment grade.
 - Soft deletion applies to users, labs, and content where audit/history must remain intact.
-- `Leaderboard` and `Notification` models plus notification reminders and leaderboard snapshots arrive in Phase 6.
+- Phase 7 covers hardening, performance/index review, accessibility, and deployment verification rather than new core domain models.
 
 ## 6. Data Lifecycle
 
@@ -737,10 +747,13 @@ Remaining approved design (later phases):
 - **Finalization and override:** finalization sets `REVIEWED`, `gradedById`, and `finalizedAt`. Teacher mutations on a finalized grade return `409 GRADE_FINALIZED`; only Super Admin overrides with an `overrideReason` (minimum 5 trimmed characters) may adjust marks/feedback, change finalization, or recalculate finalized grades, and each writes a `GRADE_OVERRIDE_*` audit entry. Removing an assignment question with submissions or `QuestionGrade` rows returns `409 QUESTION_HAS_GRADES`.
 - **Student evaluation visibility:** student grade APIs/pages return only the authenticated student's own grade for a published assignment targeted to their active lab enrollment. Marks, per-question scores, and feedback remain hidden until `REVIEWED`; even after finalization, adjustment reasons and actor IDs are never exposed, and history entries contain only score/previous score/timestamp and automatic vs manual type.
 - **Run/submit execution:** the web service creates `PENDING` submissions and enqueues only the submission ID; the worker claims `PENDING → RUNNING` with `startedAt`, stores results/verdict and `completedAt`, updates `StudentProgress` only for graded submissions (Run-only rows are excluded), and recalculates assignment grades for graded assignment-linked submissions. Hidden result rows store no stdout/stderr; stale `RUNNING` rows are marked `SYSTEM_ERROR`.
+- **Leaderboard snapshots and caching:** snapshots are rebuilt on demand when missing/stale, after admin weight updates or manual rebuilds, and periodically by the worker (`LEADERBOARD_REBUILD_INTERVAL_MS`). Relevant mutations (submissions/verdicts, grading, people/labs/assignments) mark leaderboard cache state dirty and invalidate cached views best-effort; stale/missing snapshots are recalculated from PostgreSQL source rows. Admin weight updates validate partial/full weight payloads, persist merged weights in `SystemSetting` key `leaderboard.weights`, clear cache/dirty state as needed, and audit `LEADERBOARD_WEIGHTS_UPDATED`; manual rebuilds audit `LEADERBOARDS_REBUILT`.
+- **Notifications:** per-user notifications are inserted idempotently through unique `dedupeKey` values (`skipDuplicates`). Announcement creation/update fans out notifications inside the same transaction to active targeted users (dedupe key per announcement+user), and the worker's scheduled job fans out due announcements and creates 24-hour and 1-hour deadline reminders for active enrolled targeted students who have not completed every assignment question (dedupe key per kind+assignment+user). Reading a notification sets `readAt`; read-all sets `readAt` for all unread rows of that user and returns the updated count/unread count. Run-only submissions never affect completion/reminders.
+- **Search and report exports:** search reads are role-scoped in the service layer (super admin global; teacher active lab students/assignments/problems; student targeted published assignments/problems/enrolled labs; live announcements) and never select hidden tests or out-of-scope rows. Reports read existing aggregate/leaderboard services and never include hidden test content; CSV output uses UTF-8 BOM and formula-injection neutralization, and PDF output uses the dependency-free Helvetica generator. Every report download writes an audit log entry.
 
 ## 7. Seed Strategy
 
-### Implemented seed (Phases 1–5)
+### Implemented seed (Phases 1–6)
 
 `prisma/seed.ts` is idempotent, environment-driven, prints no passwords, and refuses to run when `NODE_ENV=production` unless `ALLOW_PRODUCTION_SEED=true`. It creates or updates:
 
@@ -752,7 +765,7 @@ Remaining approved design (later phases):
 - Phase 3/4 coding content: published problem `Sum of Digits` (Python, C, C++, Java, and JavaScript starter templates plus visible and hidden tests), draft problem `Reverse a String`, and published whole-lab assignment `Loops and Number Basics` due 2027-01-15.
 - Minimal college system settings (`college.name`, `college.timezone`, `college.academicSession`).
 
-No fake submissions, `StudentProgress`, `AssignmentGrade`, `QuestionGrade`, or `MarksAdjustment` rows are seeded; those are created only by real runs/submissions through the worker and authorized grading actions. Existing account passwords are preserved when the seed is re-run.
+No fake submissions, `StudentProgress`, `AssignmentGrade`, `QuestionGrade`, `MarksAdjustment`, `Notification`, or `Leaderboard` rows are seeded, and no `leaderboard.weights` setting is seeded; those are created only by real runs/submissions through the worker, authorized grading actions, announcement/reminder jobs, leaderboard calculation/rebuilds, and admin weight updates. Existing account passwords are preserved when the seed is re-run.
 
 ### Later phases
 

@@ -99,6 +99,26 @@ enum GradeStatus {
   REVIEWED
 }
 
+enum LeaderboardScope {
+  COLLEGE
+  DEPARTMENT
+  LAB
+}
+
+enum LeaderboardPeriod {
+  ALL_TIME
+  WEEKLY
+  MONTHLY
+}
+
+enum NotificationType {
+  DEADLINE
+  ANNOUNCEMENT
+  GRADE
+  SUBMISSION
+  SYSTEM
+}
+
 model User {
   id                  String     @id @default(uuid()) @db.Uuid
   name                String
@@ -128,6 +148,7 @@ model User {
   settingsUpdated      SystemSetting[]        @relation("SettingsUpdatedBy")
   gradesGraded         AssignmentGrade[]      @relation("GradesGraded")
   marksAdjusted        MarksAdjustment[]      @relation("MarksAdjusted")
+  notifications        Notification[]
 
   @@index([role, status])
   @@index([deletedAt])
@@ -154,6 +175,7 @@ model Student {
   submissions      Submission[]
   progress         StudentProgress[]
   assignmentGrades AssignmentGrade[]
+  leaderboards     Leaderboard[]
 
   @@unique([departmentId, rollNumber])
   @@index([departmentId])
@@ -718,12 +740,62 @@ model Announcement {
   createdAt    DateTime             @default(now())
   updatedAt    DateTime             @updatedAt
 
-  createdBy  User        @relation("AnnouncementsCreated", fields: [createdById], references: [id], onDelete: Restrict)
-  department Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  lab        Lab?        @relation(fields: [labId], references: [id], onDelete: Restrict)
+  createdBy   User           @relation("AnnouncementsCreated", fields: [createdById], references: [id], onDelete: Restrict)
+  department  Department?    @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  lab         Lab?           @relation(fields: [labId], references: [id], onDelete: Restrict)
+  notifications Notification[]
 
   @@index([audience, publishedAt])
   @@index([publishedAt])
   @@index([departmentId])
   @@index([labId])
+}
+
+/// Rebuildable leaderboard snapshot; PostgreSQL source rows remain the source
+/// of truth. Unique per scope, period, period key, and student.
+model Leaderboard {
+  id                String            @id @default(uuid()) @db.Uuid
+  scope             LeaderboardScope
+  scopeId           String
+  period            LeaderboardPeriod
+  periodKey         String
+  studentId         String            @db.Uuid
+  rank              Int
+  points            Int
+  codingPoints      Int
+  assignmentPoints  Int
+  consistencyPoints Int
+  easySolved        Int
+  mediumSolved      Int
+  hardSolved        Int
+  acceptanceRate    Float
+  computedAt        DateTime          @default(now())
+
+  student Student @relation(fields: [studentId], references: [id], onDelete: Restrict)
+
+  @@unique([scope, scopeId, period, periodKey, studentId])
+  @@index([scope, scopeId, period, periodKey, rank])
+  @@index([studentId])
+}
+
+/// In-app notification owned by one user. dedupeKey makes scheduled reminders
+/// and announcement fan-out idempotent.
+model Notification {
+  id             String           @id @default(uuid()) @db.Uuid
+  userId         String           @db.Uuid
+  type           NotificationType
+  title          String
+  body           String
+  link           String?
+  announcementId String?          @db.Uuid
+  dedupeKey      String?          @unique
+  readAt         DateTime?
+  createdAt      DateTime         @default(now())
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  announcement Announcement? @relation(fields: [announcementId], references: [id], onDelete: SetNull)
+
+  @@index([userId, readAt, createdAt])
+  @@index([userId, createdAt])
+  @@index([announcementId])
 }

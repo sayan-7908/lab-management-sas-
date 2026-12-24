@@ -618,10 +618,28 @@ describe("admin announcements, settings, audit logs, analytics, and exports", ()
         name: "Active Teacher",
       },
     });
-    expect(analytics.submissions).toMatchObject({
-      available: false,
-      total: null,
+    expect(analytics.submissions).toEqual({
+      available: true,
+      total: 0,
+      accepted: 0,
+      pending: 0,
+      runOnly: 0,
+      acceptanceRate: 0,
+      lastSubmittedAt: null,
     });
+    expect(analytics.activity.timeZone).toBe("Asia/Kolkata");
+    expect(analytics.submissionTrends).toHaveLength(30);
+    expect(analytics.submissionTrends.every((point) => point.submissions === 0)).toBe(true);
+    expect(analytics.departmentPerformance).toHaveLength(1);
+    expect(analytics.labPerformance).toHaveLength(3);
+    expect(analytics.rankings.allTime.scope).toBe("COLLEGE");
+    expect(analytics.rankings.allTime.totalStudents).toBe(3);
+    expect(analytics.rankings.allTime.entries).toHaveLength(3);
+    expect(
+      analytics.rankings.allTime.entries.every((entry) => entry.points === 0),
+    ).toBe(true);
+    expect(analytics.rankings.weekly.period).toBe("WEEKLY");
+    expect(analytics.rankings.monthly.period).toBe("MONTHLY");
   });
 
   it("exports student, teacher, and lab CSV lists with filters and audit entries", async () => {

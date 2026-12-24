@@ -11,6 +11,8 @@ import {
   markStuckSubmissions,
   processJudgeSubmission,
 } from "@/worker/jobs/judge-submission";
+import { rebuildLeaderboardSnapshots } from "@/server/services/leaderboards";
+import { runNotificationJobs } from "@/server/services/notifications";
 
 async function main(): Promise<void> {
   const env = getEnv();
@@ -77,10 +79,67 @@ async function main(): Promise<void> {
   );
   sweepTimer.unref();
 
+  let leaderboardRebuilding = false;
+  let notificationDispatchRunning = false;
+  const runLeaderboardRebuild = async () => {
+    if (leaderboardRebuilding) return;
+    leaderboardRebuilding = true;
+    try {
+      const summary = await rebuildLeaderboardSnapshots();
+      logger.info("worker.leaderboard_snapshots_rebuilt", {
+        scopes: summary.scopes,
+        periods: summary.periods,
+        snapshots: summary.snapshots,
+        periodKeys: summary.periodKeys,
+      });
+    } catch (error) {
+      logger.error("worker.leaderboard_rebuild_failed", {
+        error: error instanceof Error ? error.message : "unknown",
+      });
+    } finally {
+      leaderboardRebuilding = false;
+    }
+  };
+
+  const runNotificationDispatch = async () => {
+    if (notificationDispatchRunning) return;
+    notificationDispatchRunning = true;
+    try {
+      const result = await runNotificationJobs();
+      if (
+        result.announcementNotifications > 0 ||
+        result.deadlineNotifications > 0
+      ) {
+        logger.info("worker.notifications_dispatched", result);
+      }
+    } catch (error) {
+      logger.error("worker.notification_dispatch_failed", {
+        error: error instanceof Error ? error.message : "unknown",
+      });
+    } finally {
+      notificationDispatchRunning = false;
+    }
+  };
+
+  await runLeaderboardRebuild();
+  await runNotificationDispatch();
+  const leaderboardTimer = setInterval(
+    () => void runLeaderboardRebuild(),
+    env.LEADERBOARD_REBUILD_INTERVAL_MS,
+  );
+  leaderboardTimer.unref();
+  const notificationTimer = setInterval(
+    () => void runNotificationDispatch(),
+    env.NOTIFICATION_JOB_INTERVAL_MS,
+  );
+  notificationTimer.unref();
+
   logger.info("worker.started", {
     queue: env.SUBMISSION_QUEUE_NAME,
     prefix: env.SUBMISSION_QUEUE_PREFIX,
     concurrency: env.SUBMISSION_WORKER_CONCURRENCY,
+    leaderboardRebuildIntervalMs: env.LEADERBOARD_REBUILD_INTERVAL_MS,
+    notificationJobIntervalMs: env.NOTIFICATION_JOB_INTERVAL_MS,
   });
 
   let shuttingDown = false;
@@ -89,6 +148,8 @@ async function main(): Promise<void> {
     shuttingDown = true;
     logger.info("worker.shutting_down", { signal });
     clearInterval(sweepTimer);
+    clearInterval(leaderboardTimer);
+    clearInterval(notificationTimer);
     try {
       await worker.close();
     } catch {

@@ -9,6 +9,7 @@ import {
 } from "@/server/judge0/client";
 import { aggregateSubmissionVerdict } from "@/server/judge0/verdicts";
 import { recalculateAssignmentGradeTx } from "@/server/services/grading/engine";
+import { markLeaderboardDirty } from "@/server/services/leaderboards";
 import { logger } from "@/server/observability/logger";
 
 export interface ProcessJudgeSubmissionOptions {
@@ -406,6 +407,9 @@ export async function processJudgeSubmission(
     return { submissionId, status, skipped: false };
   }
 
+  if (!submission.isRunOnly) {
+    await markLeaderboardDirty();
+  }
   return { submissionId, status: verdict, skipped: false };
 }
 

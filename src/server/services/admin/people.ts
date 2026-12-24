@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { ConflictError, NotFoundError } from "@/server/api/errors";
 import { prisma } from "@/server/db/prisma";
 import { hashPassword } from "@/server/auth/password";
+import { markLeaderboardDirty } from "@/server/services/leaderboards";
 import type {
   PeopleListQuery,
   StudentCreateInput,
@@ -198,7 +199,7 @@ export async function createStudent(
 
   for (let attempt = 0; attempt < 8; attempt += 1) {
     try {
-      return await prisma.$transaction(async (tx) => {
+      const created = await prisma.$transaction(async (tx) => {
         const studentId =
           explicitStudentId ??
           formatStudentId(
@@ -249,6 +250,8 @@ export async function createStudent(
         );
         return { student, temporaryPassword };
       });
+      await markLeaderboardDirty();
+      return created;
     } catch (error) {
       if (isUniqueConstraintError(error) && !explicitStudentId) {
         const target = (error as Prisma.PrismaClientKnownRequestError).meta
@@ -275,7 +278,7 @@ export async function updateStudent(
   context: AdminServiceContext,
 ) {
   try {
-    return await prisma.$transaction(async (tx) => {
+    const updated = await prisma.$transaction(async (tx) => {
       const before = await tx.student.findUnique({
         where: { id },
         include: {
@@ -362,6 +365,8 @@ export async function updateStudent(
       );
       return student;
     });
+    await markLeaderboardDirty();
+    return updated;
   } catch (error) {
     rethrowPrismaError(
       error,

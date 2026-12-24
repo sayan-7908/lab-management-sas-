@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { ConflictError, NotFoundError, ValidationError } from "@/server/api/errors";
 import { prisma } from "@/server/db/prisma";
+import { markLeaderboardDirty } from "@/server/services/leaderboards";
 import type {
   LabBatchCreateInput,
   LabCreateInput,
@@ -434,7 +435,7 @@ export async function addLabBatch(
   context: AdminServiceContext,
 ) {
   try {
-    return await prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
       const lab = await tx.lab.findUnique({ where: { id: labId } });
       if (!lab) throw new NotFoundError("Lab not found.");
       if (lab.status === "ARCHIVED") {
@@ -560,6 +561,8 @@ export async function addLabBatch(
       );
       return { labBatch, enrolled, reactivated };
     });
+    await markLeaderboardDirty();
+    return result;
   } catch (error) {
     rethrowPrismaError(error, "The batch is already assigned to this lab.");
   }
@@ -572,7 +575,7 @@ export async function removeLabBatch(
   context: AdminServiceContext,
 ) {
   try {
-    return await prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
       const labBatch = await tx.labBatch.findUnique({
         where: {
           labId_batchId_academicSessionId: {
@@ -612,6 +615,8 @@ export async function removeLabBatch(
       );
       return { id: labBatch.id, droppedEnrollments: dropped.count };
     });
+    await markLeaderboardDirty();
+    return result;
   } catch (error) {
     rethrowPrismaError(error, "The lab batch could not be removed.");
   }
@@ -623,7 +628,7 @@ export async function enrollStudent(
   context: AdminServiceContext,
 ) {
   try {
-    return await prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
       const lab = await tx.lab.findUnique({ where: { id: labId } });
       if (!lab) throw new NotFoundError("Lab not found.");
       if (lab.status === "ARCHIVED") {
@@ -720,6 +725,8 @@ export async function enrollStudent(
       );
       return enrollment;
     });
+    await markLeaderboardDirty();
+    return result;
   } catch (error) {
     rethrowPrismaError(error, "The student could not be enrolled.");
   }
@@ -732,7 +739,7 @@ export async function updateEnrollmentStatus(
   context: AdminServiceContext,
 ) {
   try {
-    return await prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
       const enrollment = await tx.labEnrollment.findFirst({
         where: { id: enrollmentId, labId },
         include: { lab: true, student: true },
@@ -779,6 +786,8 @@ export async function updateEnrollmentStatus(
       );
       return updated;
     });
+    await markLeaderboardDirty();
+    return result;
   } catch (error) {
     rethrowPrismaError(error, "The enrollment status could not be updated.");
   }

@@ -20,6 +20,7 @@ import {
   pageMeta,
 } from "@/server/services/admin/shared";
 import { recalculateAssignmentGradeTx } from "@/server/services/grading/engine";
+import { markLeaderboardDirty } from "@/server/services/leaderboards";
 import {
   auditTeachingAction,
   isSuperAdmin,
@@ -915,6 +916,7 @@ async function applyMarksAdjustmentCore(
     return { gradeId: grade.id };
   });
 
+  await markLeaderboardDirty();
   return getAdminGradeDetail(studentId, assignment.id).then((detail) => ({
     ...detail,
     gradeId: result.gradeId,
@@ -1017,6 +1019,7 @@ async function updateGradeFeedbackCore(
       tx,
     );
   });
+  await markLeaderboardDirty();
   return getAdminGradeDetail(studentId, assignment.id);
 }
 
@@ -1110,6 +1113,7 @@ async function finalizeGradeCore(
       tx,
     );
   });
+  await markLeaderboardDirty();
   return getAdminGradeDetail(studentId, assignment.id);
 }
 
@@ -1180,6 +1184,7 @@ async function recalculateGradeCore(
       tx,
     );
   });
+  await markLeaderboardDirty();
   return getAdminGradeDetail(studentId, assignment.id);
 }
 

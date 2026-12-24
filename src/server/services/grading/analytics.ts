@@ -1,11 +1,33 @@
 import { gradePercentage, roundPercent } from "@/lib/grading";
+import {
+  addDaysToLocalDateKey,
+  isWithinPeriod,
+  localDateKey,
+  resolvePeriodWindow,
+  type PeriodWindow,
+} from "@/lib/leaderboard";
 import type { TeacherAnalyticsQuery } from "@/lib/validations/grading";
 import { NotFoundError } from "@/server/api/errors";
 import { prisma } from "@/server/db/prisma";
 import {
+  getLeaderboardConfiguration,
+  getTeacherLeaderboard,
+  type LeaderboardView,
+} from "@/server/services/leaderboards";
+import {
   requireTeacherLabScope,
   type TeacherLabScope,
 } from "@/server/services/teaching/shared";
+
+export interface TeacherActivityWindow {
+  periodKey: string;
+  start: Date;
+  end: Date;
+  submissions: number;
+  accepted: number;
+  activeStudents: number;
+  acceptanceRate: number;
+}
 
 interface AnalyticsStudent {
   id: string;
@@ -167,6 +189,21 @@ export interface TeacherAnalyticsResult {
       averageFinalScore: number | null;
     }>;
   }>;
+  activity: {
+    timeZone: string;
+    weekly: TeacherActivityWindow;
+    monthly: TeacherActivityWindow;
+  };
+  submissionTrends: Array<{
+    date: string;
+    submissions: number;
+    accepted: number;
+  }>;
+  rankings: {
+    allTime: LeaderboardView;
+    weekly: LeaderboardView;
+    monthly: LeaderboardView;
+  };
 }
 
 export async function getTeacherAnalytics(
@@ -230,6 +267,23 @@ export async function getTeacherAnalytics(
       },
     }),
   ]);
+
+  const now = new Date();
+  const leaderboardConfig = await getLeaderboardConfiguration();
+  const labActivitySubmissions = await prisma.submission.findMany({
+    where: {
+      isRunOnly: false,
+      OR: [
+        { assignmentQuestion: { assignment: { labId } } },
+        { labId },
+      ],
+    },
+    select: {
+      studentId: true,
+      status: true,
+      submittedAt: true,
+    },
+  });
   const batchMap = new Map<string, { id: string; code: string; name: string }>();
   for (const row of labBatchRows) batchMap.set(row.batch.id, row.batch);
   const batches = [...batchMap.values()];
@@ -463,6 +517,69 @@ export async function getTeacherAnalytics(
     });
   }
 
+  const summarizeWindow = (window: PeriodWindow): TeacherActivityWindow => {
+    const inWindow = labActivitySubmissions.filter((submission) =>
+      isWithinPeriod(submission.submittedAt, window),
+    );
+    const accepted = inWindow.filter(
+      (submission) => submission.status === "ACCEPTED",
+    ).length;
+    return {
+      periodKey: window.periodKey,
+      start: window.start ?? now,
+      end: window.end ?? now,
+      submissions: inWindow.length,
+      accepted,
+      activeStudents: new Set(inWindow.map((entry) => entry.studentId)).size,
+      acceptanceRate: acceptedRate(accepted, inWindow.length),
+    };
+  };
+  const weeklyActivity = summarizeWindow(
+    resolvePeriodWindow("WEEKLY", now, leaderboardConfig.timeZone),
+  );
+  const monthlyActivity = summarizeWindow(
+    resolvePeriodWindow("MONTHLY", now, leaderboardConfig.timeZone),
+  );
+  const todayKey = localDateKey(now, leaderboardConfig.timeZone);
+  const trendKeys = Array.from({ length: 30 }, (_, index) =>
+    addDaysToLocalDateKey(todayKey, index - 29),
+  );
+  const trendBuckets = new Map(
+    trendKeys.map((date) => [date, { submissions: 0, accepted: 0 }]),
+  );
+  for (const submission of labActivitySubmissions) {
+    const key = localDateKey(
+      submission.submittedAt,
+      leaderboardConfig.timeZone,
+    );
+    const bucket = trendBuckets.get(key);
+    if (!bucket) continue;
+    bucket.submissions += 1;
+    if (submission.status === "ACCEPTED") bucket.accepted += 1;
+  }
+  const submissionTrends = trendKeys.map((date) => ({
+    date,
+    ...(trendBuckets.get(date) ?? { submissions: 0, accepted: 0 }),
+  }));
+
+  const [allTimeRankings, weeklyRankings, monthlyRankings] = await Promise.all([
+    getTeacherLeaderboard(
+      userId,
+      { scope: "LAB", period: "ALL_TIME", limit: 25 },
+      { now },
+    ),
+    getTeacherLeaderboard(
+      userId,
+      { scope: "LAB", period: "WEEKLY", limit: 25 },
+      { now },
+    ),
+    getTeacherLeaderboard(
+      userId,
+      { scope: "LAB", period: "MONTHLY", limit: 25 },
+      { now },
+    ),
+  ]);
+
   return {
     lab: scope.lab,
     generatedAt: new Date(),
@@ -483,6 +600,17 @@ export async function getTeacherAnalytics(
       pendingEvaluation: totalPendingEvaluation,
     },
     assignments: assignmentRows,
+    activity: {
+      timeZone: leaderboardConfig.timeZone,
+      weekly: weeklyActivity,
+      monthly: monthlyActivity,
+    },
+    submissionTrends,
+    rankings: {
+      allTime: allTimeRankings,
+      weekly: weeklyRankings,
+      monthly: monthlyRankings,
+    },
   };
 }
 

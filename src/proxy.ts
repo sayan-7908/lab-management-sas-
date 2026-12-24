@@ -134,6 +134,8 @@ export const config = {
     "/teacher/:path*",
     "/student",
     "/student/:path*",
+    "/notifications",
+    "/search",
     "/api/v1/:path*",
   ],
 };

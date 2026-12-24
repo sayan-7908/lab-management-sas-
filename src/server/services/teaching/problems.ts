@@ -6,6 +6,7 @@ import {
   ValidationError,
 } from "@/server/api/errors";
 import { prisma } from "@/server/db/prisma";
+import { markLeaderboardDirty } from "@/server/services/leaderboards";
 import {
   pageMeta,
   rethrowPrismaError,
@@ -552,6 +553,7 @@ async function updateProblemCore(
       );
       return after;
     });
+    await markLeaderboardDirty();
     return serializeProblemDetail(result);
   } catch (error) {
     rethrowPrismaError(error);

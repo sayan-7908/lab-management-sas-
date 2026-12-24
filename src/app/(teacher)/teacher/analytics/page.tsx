@@ -2,12 +2,16 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
+  Activity,
   Award,
   ChartColumn,
   CircleCheck,
   ClipboardList,
+  Trophy,
   Users,
 } from "lucide-react";
+import { SubmissionTrendChart } from "@/components/analytics/activity-charts";
+import { LeaderboardTable } from "@/components/analytics/leaderboard-table";
 import { ExportFileButton } from "@/components/grading/export-file-button";
 import {
   FilterBar,
@@ -21,8 +25,16 @@ import { StatCard } from "@/components/shared/stat-card";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { NoActiveLabNotice } from "@/components/teaching/teacher-no-lab";
 import { Badge } from "@/components/ui/badge";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Select } from "@/components/ui/select";
 import { formatDateTime, formatDifficulty } from "@/lib/format";
+import { LEADERBOARD_PERIOD_LABELS } from "@/lib/leaderboard";
 import { parseQueryParams } from "@/lib/query";
 import { teacherAnalyticsQuerySchema } from "@/lib/validations/grading";
 import { requireRole } from "@/server/auth/session";
@@ -90,6 +102,14 @@ export default async function TeacherAnalyticsPage({
           <div className="flex flex-wrap items-center gap-2">
             <ExportFileButton href={labCsvHref} label="Lab performance CSV" />
             <ExportFileButton href={labPdfHref} label="Lab performance PDF" />
+            <ExportFileButton
+              href="/api/v1/teacher/reports?type=leaderboard&format=csv"
+              label="Leaderboard CSV"
+            />
+            <ExportFileButton
+              href="/api/v1/teacher/reports?type=leaderboard&format=pdf"
+              label="Leaderboard PDF"
+            />
           </div>
         }
       />
@@ -146,6 +166,151 @@ export default async function TeacherAnalyticsPage({
             hint="Grades in PENDING or NEEDS_REVIEW"
             icon={ClipboardList}
           />
+        </div>
+
+        <div className="grid gap-6 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <ChartColumn className="size-4 text-primary" />
+                30-day submission trends
+              </CardTitle>
+              <CardDescription>
+                Graded submissions and accepted results per day for{" "}
+                {analytics.lab.name} in {analytics.activity.timeZone}.
+                Run-only executions are excluded.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <SubmissionTrendChart data={analytics.submissionTrends} />
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Activity className="size-4 text-primary" />
+                Weekly and monthly activity
+              </CardTitle>
+              <CardDescription>
+                Live submission windows in {analytics.activity.timeZone}.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {(
+                [
+                  ["This week", analytics.activity.weekly],
+                  ["This month", analytics.activity.monthly],
+                ] as const
+              ).map(([label, window]) => (
+                <div
+                  key={label}
+                  className="rounded-xl border bg-muted/20 p-4"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                      {label}
+                    </p>
+                    <Badge variant="outline" className="font-mono">
+                      {window.periodKey}
+                    </Badge>
+                  </div>
+                  <p className="mt-2 text-2xl font-semibold text-foreground tabular-nums">
+                    {window.submissions}
+                    <span className="ml-1 text-xs font-normal text-muted-foreground">
+                      submissions
+                    </span>
+                  </p>
+                  <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
+                    <div>
+                      <p className="text-muted-foreground">Accepted</p>
+                      <p className="font-medium text-foreground tabular-nums">
+                        {window.accepted}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Acceptance</p>
+                      <p className="font-medium text-foreground tabular-nums">
+                        {window.acceptanceRate}%
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-muted-foreground">Active students</p>
+                      <p className="font-medium text-foreground tabular-nums">
+                        {window.activeStudents}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-foreground">
+                <Trophy className="size-4 text-primary" />
+                Lab leaderboard snapshots
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                Top 5 students in {analytics.lab.name} per period, computed from
+                live submissions and assignment grades.
+              </p>
+            </div>
+            <Link
+              href="/teacher/leaderboard"
+              className="text-sm font-medium text-primary hover:underline"
+            >
+              Open full leaderboard
+            </Link>
+          </div>
+          <div className="grid gap-6 xl:grid-cols-3">
+            {(
+              [
+                ["allTime", "ALL_TIME", "All-time"],
+                ["weekly", "WEEKLY", "Weekly"],
+                ["monthly", "MONTHLY", "Monthly"],
+              ] as const
+            ).map(([key, period, label]) => {
+              const board = analytics.rankings[key];
+              return (
+                <Card key={key}>
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2 text-base">
+                      <Award className="size-4 text-primary" />
+                      {label}
+                    </CardTitle>
+                    <CardDescription>
+                      {LEADERBOARD_PERIOD_LABELS[period]} · {board.periodKey}
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    {board.entries.length === 0 ? (
+                      <EmptyState
+                        icon={Trophy}
+                        title="No ranked students yet"
+                        description="Snapshots populate once students solve problems or earn assignment grades."
+                        className="py-6"
+                      />
+                    ) : (
+                      <LeaderboardTable
+                        entries={board.entries.slice(0, 5)}
+                        compact
+                      />
+                    )}
+                    <Link
+                      href={`/teacher/leaderboard?scope=LAB&period=${period}`}
+                      className="inline-block text-sm font-medium text-primary hover:underline"
+                    >
+                      Open {label.toLowerCase()} leaderboard
+                    </Link>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
         </div>
 
         {analytics.assignments.length === 0 ? (

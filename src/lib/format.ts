@@ -133,6 +133,10 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   GRADE_OVERRIDE_RECALCULATED: "Grade recalculated by override",
   ASSIGNMENT_RESULTS_EXPORTED: "Assignment results exported",
   LAB_PERFORMANCE_EXPORTED: "Lab performance exported",
+  LEADERBOARDS_REBUILT: "Leaderboard snapshots rebuilt",
+  LEADERBOARD_WEIGHTS_UPDATED: "Leaderboard weights updated",
+  ADMIN_REPORT_EXPORTED: "Admin report exported",
+  TEACHER_REPORT_EXPORTED: "Teacher report exported",
 };
 
 export function formatAuditAction(action: string): string {

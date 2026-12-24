@@ -3,8 +3,9 @@ import { SidebarPanel } from "@/components/layout/sidebar";
 import { Topbar } from "@/components/layout/topbar";
 import type { AppRole } from "@/lib/auth/roles";
 import type { ShellUser } from "@/lib/auth/types";
+import { getUnreadNotificationCount } from "@/server/services/notifications";
 
-export function DashboardShell({
+export async function DashboardShell({
   role,
   user,
   children,
@@ -19,6 +20,12 @@ export function DashboardShell({
     email: user.email,
     role: user.role,
   };
+  let unreadCount = 0;
+  try {
+    unreadCount = await getUnreadNotificationCount(user.id);
+  } catch {
+    unreadCount = 0;
+  }
 
   return (
     <div className="min-h-screen bg-background">
@@ -32,7 +39,11 @@ export function DashboardShell({
         <SidebarPanel role={role} />
       </aside>
       <div className="flex min-h-screen flex-col lg:pl-64">
-        <Topbar role={role} user={shellUser} />
+        <Topbar
+          role={role}
+          user={shellUser}
+          initialUnreadCount={unreadCount}
+        />
         <main id="main-content" className="flex-1">
           <div className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
             {children}

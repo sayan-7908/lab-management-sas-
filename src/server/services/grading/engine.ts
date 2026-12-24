@@ -5,6 +5,7 @@ import {
 } from "@/lib/grading";
 import { NotFoundError } from "@/server/api/errors";
 import { prisma } from "@/server/db/prisma";
+import { markLeaderboardDirty } from "@/server/services/leaderboards";
 
 export interface RecalculateGradeOptions {
   now?: Date;
@@ -309,7 +310,9 @@ export async function recalculateAssignmentGradeForStudent(
   studentId: string,
   options: RecalculateGradeOptions = {},
 ): Promise<RecalculateGradeResult> {
-  return prisma.$transaction((tx) =>
+  const result = await prisma.$transaction((tx) =>
     recalculateAssignmentGradeTx(tx, assignmentId, studentId, options),
   );
+  await markLeaderboardDirty();
+  return result;
 }

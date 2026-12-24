@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { usePathname } from "next/navigation";
-import { Bell, Menu, Search } from "lucide-react";
+import { Menu, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -10,6 +10,7 @@ import {
   SheetDescription,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { NotificationBell } from "@/components/layout/notification-bell";
 import { SidebarPanel } from "@/components/layout/sidebar";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { UserMenu, type UserMenuUser } from "@/components/layout/user-menu";
@@ -19,9 +20,11 @@ import { getCurrentNavLabel } from "@/lib/navigation";
 export function Topbar({
   role,
   user,
+  initialUnreadCount = 0,
 }: {
   role: AppRole;
   user: UserMenuUser;
+  initialUnreadCount?: number;
 }) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = React.useState(false);
@@ -59,30 +62,28 @@ export function Topbar({
         </p>
       </div>
 
-      <div className="hidden items-center md:flex">
+      <form
+        action="/search"
+        method="get"
+        role="search"
+        className="hidden items-center md:flex"
+      >
         <div className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <input
             type="search"
-            disabled
-            placeholder="Search coming soon"
-            aria-label="Global search (coming soon)"
-            title="Global search arrives in a later phase"
-            className="h-9 w-52 rounded-lg border border-input bg-muted/50 pr-3 pl-9 text-sm text-muted-foreground placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-100 lg:w-60"
+            name="q"
+            placeholder="Search workspace..."
+            aria-label="Global search"
+            className="h-9 w-52 rounded-lg border border-input bg-background pr-3 pl-9 text-sm text-foreground shadow-xs placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:outline-none lg:w-64"
           />
         </div>
-      </div>
+      </form>
 
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        disabled
-        aria-label="Notifications (coming soon)"
-        title="Notifications arrive in a later phase"
-      >
-        <Bell className="size-4" />
-      </Button>
+      <NotificationBell
+        key={initialUnreadCount}
+        initialCount={initialUnreadCount}
+      />
       <ThemeToggle />
       <UserMenu user={user} />
     </header>

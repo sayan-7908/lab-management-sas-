@@ -12,6 +12,7 @@ import { enqueueJudgeSubmission } from "@/server/queue/submissions";
 import type { RateLimiter } from "@/server/rate-limit";
 import { getRateLimiter } from "@/server/rate-limit";
 import { resolveStudentAccess } from "@/server/services/student/access";
+import { markLeaderboardDirty } from "@/server/services/leaderboards";
 import {
   evaluateSubmissionPermission,
   resolveProblemForSubmission,
@@ -281,6 +282,9 @@ async function createStudentExecution(
     },
     select: submissionDetailSelect,
   });
+  if (!isRunOnly) {
+    await markLeaderboardDirty();
+  }
 
   const enqueue = deps.enqueue ?? enqueueJudgeSubmission;
   try {

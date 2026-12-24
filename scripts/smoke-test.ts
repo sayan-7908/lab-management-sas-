@@ -1,6 +1,7 @@
 import "dotenv/config";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import type { Leaderboard, Prisma, SystemSetting } from "@prisma/client";
 import { hashPassword } from "../src/server/auth/password";
 import { disconnectRedis, getRedis } from "../src/server/cache/redis";
 import { prisma } from "../src/server/db/prisma";
@@ -442,6 +443,86 @@ async function cleanupSmokeTeaching(
   }
 }
 
+async function cleanupSmokePhase6(args: {
+  weightsBackup: SystemSetting | null;
+  leaderboardBackup: Leaderboard[];
+  notificationPrefix: string;
+  baselineUnreadNotificationIds: string[];
+  auditLogIds: string[];
+}): Promise<void> {
+  const {
+    weightsBackup,
+    leaderboardBackup,
+    notificationPrefix,
+    baselineUnreadNotificationIds,
+    auditLogIds,
+  } = args;
+  try {
+    if (weightsBackup) {
+      await prisma.systemSetting.upsert({
+        where: { key: "leaderboard.weights" },
+        update: {
+          value: weightsBackup.value as Prisma.InputJsonValue,
+          description: weightsBackup.description,
+          updatedById: weightsBackup.updatedById,
+          updatedAt: weightsBackup.updatedAt,
+        },
+        create: {
+          id: weightsBackup.id,
+          key: weightsBackup.key,
+          value: weightsBackup.value as Prisma.InputJsonValue,
+          description: weightsBackup.description,
+          updatedById: weightsBackup.updatedById,
+          createdAt: weightsBackup.createdAt,
+          updatedAt: weightsBackup.updatedAt,
+        },
+      });
+    } else {
+      await prisma.systemSetting.deleteMany({
+        where: { key: "leaderboard.weights" },
+      });
+    }
+    // Leaderboard rows are derived snapshots. Restore the pre-smoke snapshot
+    // state exactly so repeated smoke runs and manual snapshot rebuilds stay
+    // undisturbed.
+    await prisma.leaderboard.deleteMany({});
+    if (leaderboardBackup.length > 0) {
+      await prisma.leaderboard.createMany({ data: leaderboardBackup });
+    }
+    if (notificationPrefix) {
+      await prisma.notification.deleteMany({
+        where: { dedupeKey: { startsWith: notificationPrefix } },
+      });
+    }
+    if (baselineUnreadNotificationIds.length > 0) {
+      await prisma.notification.updateMany({
+        where: {
+          id: { in: baselineUnreadNotificationIds },
+          readAt: { not: null },
+        },
+        data: { readAt: null },
+      });
+    }
+    if (auditLogIds.length > 0) {
+      await prisma.auditLog.deleteMany({
+        where: { id: { in: auditLogIds } },
+      });
+    }
+    try {
+      const redis = getRedis();
+      const keys = await redis.keys("leaderboard:*");
+      if (keys.length > 0) await redis.del(...keys);
+    } catch {
+      // Cache cleanup is best effort; PostgreSQL snapshots are restored above.
+    }
+  } catch (error) {
+    console.warn(
+      "Smoke Phase 6 cleanup warning:",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
 async function clearSmokeRateLimits(
   emails: string[],
   ip: string,
@@ -491,9 +572,13 @@ async function main(): Promise<void> {
   let smokeDraftAssignmentId: string | undefined;
   let smokeStudentId: string | undefined;
   let teacherUserId: string | undefined;
+  let phase6WeightsBackup: SystemSetting | null = null;
+  let phase6LeaderboardBackup: Leaderboard[] = [];
   const smokeAssignmentIds: string[] = [];
   const smokeProblemIds: string[] = [];
   const smokeAuditLogIds: string[] = [];
+  const baselineUnreadNotificationIds: string[] = [];
+  const smokeNotificationPrefix = `smoke-phase6-${smokeSuffix}`;
   const smokeHiddenInput = `smoke-hidden-input-${smokeSuffix}\n`;
   const smokeHiddenOutput = `smoke-hidden-output-${smokeSuffix}\n`;
   const smokeHiddenResultSecret = `smoke-hidden-result-stdout-${smokeSuffix}`;
@@ -520,6 +605,21 @@ async function main(): Promise<void> {
   console.log(`Running smoke test against ${baseUrl}`);
 
   try {
+    phase6WeightsBackup = await prisma.systemSetting.findUnique({
+      where: { key: "leaderboard.weights" },
+    });
+    phase6LeaderboardBackup = await prisma.leaderboard.findMany();
+    const baselineUnread = await prisma.notification.findMany({
+      where: {
+        readAt: null,
+        user: { email: { in: [STUDENT_EMAIL, TEACHER_EMAIL] } },
+      },
+      select: { id: true },
+    });
+    baselineUnreadNotificationIds.push(
+      ...baselineUnread.map((notification) => notification.id),
+    );
+
     const anonymous = new HttpClient(baseUrl, smokeIp);
 
     console.log("\nHealth, public pages, and unauthenticated guards");
@@ -557,6 +657,47 @@ async function main(): Promise<void> {
       const payload = JSON.parse(body) as ErrorEnvelope;
       assert.equal(payload.error.code, "UNAUTHORIZED");
       assert.ok(payload.requestId);
+    });
+
+    await step("Phase 6 shared pages and APIs redirect or reject anonymous users", async () => {
+      await expectRedirect(
+        await anonymous.request("/notifications"),
+        "/login",
+        "GET /notifications anonymous",
+      );
+      await expectRedirect(
+        await anonymous.request("/search"),
+        "/login",
+        "GET /search anonymous",
+      );
+      for (const path of [
+        "/api/v1/search?q=Aarav",
+        "/api/v1/notifications",
+        "/api/v1/notifications/unread-count",
+        "/api/v1/admin/leaderboards",
+        "/api/v1/teacher/leaderboard",
+        "/api/v1/student/leaderboard",
+      ]) {
+        const response = await anonymous.request(path);
+        const body = await expectStatus(response, 401, `GET ${path} anonymous`);
+        assert.equal(
+          (JSON.parse(body) as ErrorEnvelope).error.code,
+          "UNAUTHORIZED",
+        );
+      }
+      const readAllAnon = await anonymous.request(
+        "/api/v1/notifications/read-all",
+        { method: "POST" },
+      );
+      const readAllAnonBody = await expectStatus(
+        readAllAnon,
+        401,
+        "POST /api/v1/notifications/read-all anonymous",
+      );
+      assert.equal(
+        (JSON.parse(readAllAnonBody) as ErrorEnvelope).error.code,
+        "UNAUTHORIZED",
+      );
     });
 
     console.log("\nInvalid credentials");
@@ -784,7 +925,28 @@ async function main(): Promise<void> {
           code: string;
           utilizationPercent: number;
         }>;
-        submissions: { available: boolean };
+        submissions: {
+          available: boolean;
+          total: number;
+          accepted: number;
+          pending: number;
+          runOnly: number;
+          acceptanceRate: number;
+          lastSubmittedAt: string | null;
+        };
+        activity: {
+          timeZone: string;
+          weekly: { submissions: number };
+          monthly: { submissions: number };
+        };
+        submissionTrends: Array<{ date: string; submissions: number }>;
+        departmentPerformance: Array<{ code: string }>;
+        labPerformance: Array<{ code: string }>;
+        rankings: {
+          allTime: { entries: unknown[] };
+          weekly: { entries: unknown[] };
+          monthly: { entries: unknown[] };
+        };
       }>("/api/v1/admin/analytics", "GET admin analytics");
       assert.ok(analytics.accounts.students.total >= 1);
       assert.ok(analytics.labs.active >= 1);
@@ -796,7 +958,21 @@ async function main(): Promise<void> {
       );
       assert.ok(labSummary, "lab summary should include LAB-PROG-1");
       assert.equal(typeof labSummary.utilizationPercent, "number");
-      assert.equal(analytics.submissions.available, false);
+      assert.equal(analytics.submissions.available, true);
+      assert.equal(typeof analytics.submissions.total, "number");
+      assert.equal(typeof analytics.submissions.pending, "number");
+      assert.equal(typeof analytics.submissions.acceptanceRate, "number");
+      assert.equal(analytics.activity.timeZone, "Asia/Kolkata");
+      assert.equal(analytics.submissionTrends.length, 30);
+      assert.ok(
+        analytics.departmentPerformance.some((entry) => entry.code === "CSE"),
+      );
+      assert.ok(
+        analytics.labPerformance.some((entry) => entry.code === "LAB-PROG-1"),
+      );
+      assert.ok(Array.isArray(analytics.rankings.allTime.entries));
+      assert.ok(Array.isArray(analytics.rankings.weekly.entries));
+      assert.ok(Array.isArray(analytics.rankings.monthly.entries));
     });
 
     await step("phase 3 admin assignment and problem bank pages use live data", async () => {
@@ -2082,6 +2258,607 @@ async function main(): Promise<void> {
       smokeAuditLogIds.push(labExportAudit.id);
     });
 
+    console.log("\nPhase 6 teacher leaderboards, reports, notifications, and search");
+    await step("Phase 6 teacher leaderboards, reports, search, and notifications enforce lab scope", async () => {
+      assert.ok(teacherUserId, "teacher user id should be loaded");
+      assert.ok(seedLabId, "seeded lab id should be loaded");
+      assert.ok(smokeAssignmentId, "smoke assignment id must exist");
+      assert.ok(smokeStudentId, "smoke student id should exist");
+      const draftLab = await prisma.lab.findUnique({
+        where: { code: "LAB-NET-1" },
+        select: { id: true },
+      });
+      assert.ok(draftLab, "seeded draft lab should exist");
+      const studentUser = await prisma.student.findUniqueOrThrow({
+        where: { id: smokeStudentId },
+        select: { userId: true },
+      });
+      const baselineTeacherAuditIds = (
+        await prisma.auditLog.findMany({
+          where: {
+            action: {
+              in: [
+                "TEACHER_REPORT_EXPORTED",
+                "LAB_PERFORMANCE_EXPORTED",
+                "ASSIGNMENT_RESULTS_EXPORTED",
+              ],
+            },
+          },
+          select: { id: true },
+        })
+      ).map((entry) => entry.id);
+      const otherLabAssignment = await prisma.assignment.create({
+        data: {
+          labId: draftLab.id,
+          createdById: teacherUserId,
+          title: `Smoke Other Lab Assignment ${smokeSuffix}`,
+          description: "Cross-lab report isolation fixture.",
+          startAt: new Date("2026-12-01T00:00:00.000Z"),
+          dueAt: new Date("2027-02-01T18:00:00.000Z"),
+          status: "DRAFT",
+        },
+      });
+      smokeAssignmentIds.push(otherLabAssignment.id);
+
+      const pageChecks: Array<[string, string[]]> = [
+        [
+          "/teacher/leaderboard",
+          ["Leaderboard", "Leaderboard CSV", "Leaderboard PDF", "LAB-PROG-1"],
+        ],
+        [
+          "/teacher/analytics",
+          [
+            "Analytics",
+            "30-day submission trends",
+            "Weekly and monthly activity",
+            "Lab leaderboard snapshots",
+            "Leaderboard CSV",
+          ],
+        ],
+        ["/notifications", ["Notifications", "Unread", "All"]],
+        ["/search?q=Aarav", ["Search", "Found", "Aarav Mehta"]],
+      ];
+      for (const [path, markers] of pageChecks) {
+        const response = await teacherClient.request(path);
+        const body = await expectStatus(response, 200, `GET ${path}`);
+        assert.match(
+          response.headers.get("content-type") ?? "",
+          /text\/html/i,
+          `${path} should render HTML`,
+        );
+        for (const marker of markers) {
+          assert.ok(
+            body.includes(marker),
+            `${path} should include ${JSON.stringify(marker)}`,
+          );
+        }
+        for (const secret of [
+          smokeHiddenInput.trim(),
+          smokeHiddenOutput.trim(),
+          smokeHiddenResultSecret,
+        ]) {
+          assert.ok(
+            !body.includes(secret),
+            `${path} must not expose ${JSON.stringify(secret)}`,
+          );
+        }
+      }
+
+      const labBoardBody = await expectStatus(
+        await teacherClient.request("/api/v1/teacher/leaderboard"),
+        200,
+        "GET teacher lab leaderboard",
+      );
+      const labBoard = JSON.parse(labBoardBody) as JsonEnvelope<{
+        lab: { id: string; code: string; name: string };
+        scope: string;
+        periodKey: string;
+        entries: Array<{ student: { id: string; studentId: string } }>;
+      }>;
+      assert.equal(labBoard.data.lab.id, seedLabId);
+      assert.equal(labBoard.data.lab.code, "LAB-PROG-1");
+      assert.equal(labBoard.data.scope, "LAB");
+      assert.equal(labBoard.data.periodKey, "ALL");
+      assert.ok(
+        labBoard.data.entries.some(
+          (entry) =>
+            entry.student.id === smokeStudentId &&
+            entry.student.studentId === "STU-2026-0001",
+        ),
+        "teacher lab leaderboard should include the enrolled seeded student",
+      );
+      assert.ok(!labBoardBody.includes(smokeHiddenInput.trim()));
+      assert.ok(!labBoardBody.includes(smokeHiddenOutput.trim()));
+
+      const collegeBoardBody = await expectStatus(
+        await teacherClient.request(
+          "/api/v1/teacher/leaderboard?scope=COLLEGE&period=ALL_TIME",
+        ),
+        200,
+        "GET teacher college leaderboard",
+      );
+      const collegeBoard = JSON.parse(collegeBoardBody) as JsonEnvelope<{
+        lab: { id: string };
+        scope: string;
+        periodKey: string;
+        entries: Array<{ student: { id: string } }>;
+      }>;
+      assert.equal(collegeBoard.data.scope, "COLLEGE");
+      assert.equal(collegeBoard.data.lab.id, seedLabId);
+      assert.equal(collegeBoard.data.periodKey, "ALL");
+      assert.ok(
+        collegeBoard.data.entries.some(
+          (entry) => entry.student.id === smokeStudentId,
+        ),
+      );
+
+      const crossLabBoardBody = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/teacher/leaderboard?scope=LAB&scopeId=${draftLab.id}`,
+        ),
+        404,
+        "GET teacher cross-lab leaderboard",
+      );
+      assert.equal(
+        (JSON.parse(crossLabBoardBody) as ErrorEnvelope).error.code,
+        "NOT_FOUND",
+      );
+
+      const leaderboardCsvResponse = await teacherClient.request(
+        "/api/v1/teacher/reports?type=leaderboard&format=csv&period=ALL_TIME",
+      );
+      const leaderboardCsvBytes = new Uint8Array(
+        await leaderboardCsvResponse.arrayBuffer(),
+      );
+      assert.equal(
+        leaderboardCsvResponse.status,
+        200,
+        "teacher leaderboard CSV report",
+      );
+      assert.equal(
+        leaderboardCsvResponse.headers.get("content-type"),
+        "text/csv; charset=utf-8",
+      );
+      assert.match(
+        leaderboardCsvResponse.headers.get("content-disposition") ?? "",
+        /^attachment; filename="leaderboard-lab-lab-prog-1-all_time-\d{4}-\d{2}-\d{2}\.csv"$/,
+      );
+      assert.equal(
+        leaderboardCsvResponse.headers.get("x-content-type-options"),
+        "nosniff",
+      );
+      assert.equal(
+        leaderboardCsvResponse.headers.get("cache-control"),
+        "private, no-store, max-age=0",
+      );
+      assert.ok(
+        leaderboardCsvBytes[0] === 0xef &&
+          leaderboardCsvBytes[1] === 0xbb &&
+          leaderboardCsvBytes[2] === 0xbf,
+        "teacher leaderboard CSV should include a UTF-8 BOM",
+      );
+      const leaderboardCsv = new TextDecoder("utf-8", {
+        ignoreBOM: true,
+      }).decode(leaderboardCsvBytes);
+      assert.ok(
+        leaderboardCsv.includes(
+          "Rank,Student ID,Roll Number,Student Name,Department Code,Points",
+        ),
+      );
+      assert.ok(leaderboardCsv.includes("STU-2026-0001"));
+      for (const secret of [
+        smokeHiddenInput.trim(),
+        smokeHiddenOutput.trim(),
+        smokeHiddenResultSecret,
+      ]) {
+        assert.ok(
+          !leaderboardCsv.includes(secret),
+          "teacher leaderboard CSV must not expose hidden tests",
+        );
+      }
+
+      const leaderboardPdfResponse = await teacherClient.request(
+        "/api/v1/teacher/reports?type=leaderboard&format=pdf&period=ALL_TIME",
+      );
+      const leaderboardPdfBytes = new Uint8Array(
+        await leaderboardPdfResponse.arrayBuffer(),
+      );
+      assert.equal(
+        leaderboardPdfResponse.status,
+        200,
+        "teacher leaderboard PDF report",
+      );
+      assert.equal(
+        leaderboardPdfResponse.headers.get("content-type"),
+        "application/pdf",
+      );
+      assert.match(
+        leaderboardPdfResponse.headers.get("content-disposition") ?? "",
+        /^attachment; filename="leaderboard-lab-lab-prog-1-all_time-\d{4}-\d{2}-\d{2}\.pdf"$/,
+      );
+      assert.equal(
+        leaderboardPdfResponse.headers.get("x-content-type-options"),
+        "nosniff",
+      );
+      const leaderboardPdfText =
+        new TextDecoder("latin1").decode(leaderboardPdfBytes);
+      assert.ok(leaderboardPdfText.startsWith("%PDF-1.4"));
+      assert.ok(leaderboardPdfText.includes("Lab Leaderboard"));
+      assert.ok(leaderboardPdfText.includes("LAB-PROG-1"));
+      for (const secret of [
+        smokeHiddenInput.trim(),
+        smokeHiddenOutput.trim(),
+        smokeHiddenResultSecret,
+      ]) {
+        assert.ok(
+          !leaderboardPdfText.includes(secret),
+          "teacher leaderboard PDF must not expose hidden tests",
+        );
+      }
+
+      const labPerformancePdfResponse = await teacherClient.request(
+        "/api/v1/teacher/reports?type=lab-performance&format=pdf",
+      );
+      const labPerformancePdfBytes = new Uint8Array(
+        await labPerformancePdfResponse.arrayBuffer(),
+      );
+      assert.equal(
+        labPerformancePdfResponse.status,
+        200,
+        "teacher lab performance PDF report",
+      );
+      assert.equal(
+        labPerformancePdfResponse.headers.get("content-type"),
+        "application/pdf",
+      );
+      assert.match(
+        labPerformancePdfResponse.headers.get("content-disposition") ?? "",
+        /^attachment; filename="lab-performance-lab-prog-1-\d{4}-\d{2}-\d{2}\.pdf"$/,
+      );
+      const labPerformancePdfText = new TextDecoder("latin1").decode(
+        labPerformancePdfBytes,
+      );
+      assert.ok(labPerformancePdfText.startsWith("%PDF-1.4"));
+      assert.ok(labPerformancePdfText.includes("Lab Performance"));
+      assert.ok(labPerformancePdfText.includes("LAB-PROG-1"));
+      for (const secret of [
+        smokeHiddenInput.trim(),
+        smokeHiddenOutput.trim(),
+        smokeHiddenResultSecret,
+      ]) {
+        assert.ok(
+          !labPerformancePdfText.includes(secret),
+          "teacher lab performance PDF must not expose hidden tests",
+        );
+      }
+
+      const resultsCsvResponse = await teacherClient.request(
+        `/api/v1/teacher/reports?type=assignment-results&format=csv&assignmentId=${smokeAssignmentId}`,
+      );
+      const resultsCsvBytes = new Uint8Array(
+        await resultsCsvResponse.arrayBuffer(),
+      );
+      assert.equal(
+        resultsCsvResponse.status,
+        200,
+        "teacher assignment results CSV report",
+      );
+      assert.equal(
+        resultsCsvResponse.headers.get("content-type"),
+        "text/csv; charset=utf-8",
+      );
+      assert.match(
+        resultsCsvResponse.headers.get("content-disposition") ?? "",
+        /^attachment; filename="assignment-results-.+\.csv"$/,
+      );
+      assert.ok(
+        resultsCsvBytes[0] === 0xef &&
+          resultsCsvBytes[1] === 0xbb &&
+          resultsCsvBytes[2] === 0xbf,
+        "teacher assignment results CSV should include a UTF-8 BOM",
+      );
+      const resultsCsv = new TextDecoder("utf-8", {
+        ignoreBOM: true,
+      }).decode(resultsCsvBytes);
+      assert.ok(resultsCsv.includes("Student ID,Roll Number,Student Name"));
+      assert.ok(resultsCsv.includes("STU-2026-0001"));
+      assert.ok(resultsCsv.includes("REVIEWED"));
+      for (const secret of [
+        smokeHiddenInput.trim(),
+        smokeHiddenOutput.trim(),
+        smokeHiddenResultSecret,
+      ]) {
+        assert.ok(
+          !resultsCsv.includes(secret),
+          "teacher assignment results report must not expose hidden tests",
+        );
+      }
+
+      const crossLabResultsBody = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/teacher/reports?type=assignment-results&format=csv&assignmentId=${otherLabAssignment.id}`,
+        ),
+        404,
+        "GET teacher cross-lab assignment report",
+      );
+      assert.equal(
+        (JSON.parse(crossLabResultsBody) as ErrorEnvelope).error.code,
+        "NOT_FOUND",
+      );
+      const unknownAssignmentBody = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/teacher/reports?type=assignment-results&format=csv&assignmentId=${randomUUID()}`,
+        ),
+        404,
+        "GET teacher unknown assignment report",
+      );
+      assert.equal(
+        (JSON.parse(unknownAssignmentBody) as ErrorEnvelope).error.code,
+        "NOT_FOUND",
+      );
+      const missingAssignmentBody = await expectStatus(
+        await teacherClient.request(
+          "/api/v1/teacher/reports?type=assignment-results&format=csv",
+        ),
+        422,
+        "GET teacher assignment report without assignmentId",
+      );
+      assert.equal(
+        (JSON.parse(missingAssignmentBody) as ErrorEnvelope).error.code,
+        "VALIDATION_ERROR",
+      );
+
+      const newTeacherAudits = await prisma.auditLog.findMany({
+        where: {
+          action: {
+            in: [
+              "TEACHER_REPORT_EXPORTED",
+              "LAB_PERFORMANCE_EXPORTED",
+              "ASSIGNMENT_RESULTS_EXPORTED",
+            ],
+          },
+          ...(baselineTeacherAuditIds.length > 0
+            ? { id: { notIn: baselineTeacherAuditIds } }
+            : {}),
+        },
+        orderBy: { createdAt: "asc" },
+      });
+      const leaderboardReportAudits = newTeacherAudits.filter(
+        (entry) => entry.action === "TEACHER_REPORT_EXPORTED",
+      );
+      assert.equal(leaderboardReportAudits.length, 2);
+      assert.deepEqual(
+        leaderboardReportAudits
+          .map((entry) => {
+            const metadata = entry.metadata as {
+              type?: string;
+              format?: string;
+              period?: string;
+              rowCount?: number;
+            };
+            assert.equal(entry.actorId, teacherUserId);
+            assert.equal(entry.entityType, "Report");
+            assert.equal(entry.entityId, seedLabId);
+            assert.equal(metadata.type, "leaderboard");
+            assert.equal(metadata.period, "ALL_TIME");
+            assert.equal(typeof metadata.rowCount, "number");
+            return metadata.format;
+          })
+          .sort(),
+        ["csv", "pdf"],
+      );
+      const labPerformanceAudits = newTeacherAudits.filter(
+        (entry) => entry.action === "LAB_PERFORMANCE_EXPORTED",
+      );
+      assert.equal(labPerformanceAudits.length, 1);
+      assert.equal(labPerformanceAudits[0]?.actorId, teacherUserId);
+      assert.equal(labPerformanceAudits[0]?.entityId, seedLabId);
+      assert.equal(
+        (labPerformanceAudits[0]?.metadata as { format?: string }).format,
+        "pdf",
+      );
+      const assignmentReportAudits = newTeacherAudits.filter(
+        (entry) => entry.action === "ASSIGNMENT_RESULTS_EXPORTED",
+      );
+      assert.equal(assignmentReportAudits.length, 1);
+      assert.equal(assignmentReportAudits[0]?.actorId, teacherUserId);
+      assert.equal(assignmentReportAudits[0]?.entityId, smokeAssignmentId);
+      assert.equal(
+        (assignmentReportAudits[0]?.metadata as { format?: string }).format,
+        "csv",
+      );
+      for (const entry of newTeacherAudits) {
+        smokeAuditLogIds.push(entry.id);
+      }
+
+      const teacherSearchBody = await expectStatus(
+        await teacherClient.request("/api/v1/search?q=Aarav&limit=10"),
+        200,
+        "GET teacher search",
+      );
+      const teacherSearch = JSON.parse(teacherSearchBody) as JsonEnvelope<{
+        role: string;
+        total: number;
+        groups: Array<{
+          key: string;
+          items: Array<{ id: string; href: string }>;
+        }>;
+      }>;
+      assert.equal(teacherSearch.data.role, "TEACHER");
+      assert.ok(teacherSearch.data.total >= 1);
+      assert.ok(
+        teacherSearch.data.groups.every((group) =>
+          ["students", "assignments", "problems", "announcements"].includes(
+            group.key,
+          ),
+        ),
+      );
+      const teacherStudentGroup = teacherSearch.data.groups.find(
+        (group) => group.key === "students",
+      );
+      assert.ok(
+        teacherStudentGroup?.items.some(
+          (item) =>
+            item.id === smokeStudentId &&
+            item.href === `/teacher/students/${smokeStudentId}`,
+        ),
+        "teacher search should return lab students with teacher hrefs",
+      );
+      const teacherSearchSerialized = JSON.stringify(teacherSearch.data);
+      assert.ok(!teacherSearchSerialized.includes(smokeHiddenInput.trim()));
+      assert.ok(!teacherSearchSerialized.includes(smokeHiddenOutput.trim()));
+      const hiddenTeacherSearchBody = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/search?q=${encodeURIComponent(smokeHiddenInput.trim())}`,
+        ),
+        200,
+        "GET teacher search for hidden test token",
+      );
+      const hiddenTeacherSearch = JSON.parse(
+        hiddenTeacherSearchBody,
+      ) as JsonEnvelope<{ total: number; groups: unknown[] }>;
+      assert.equal(hiddenTeacherSearch.data.total, 0);
+      assert.deepEqual(hiddenTeacherSearch.data.groups, []);
+
+      const teacherUnreadBeforeRaw = await expectStatus(
+        await teacherClient.request("/api/v1/notifications/unread-count"),
+        200,
+        "GET teacher unread count before notice",
+      );
+      const teacherUnreadBefore = (
+        JSON.parse(teacherUnreadBeforeRaw) as JsonEnvelope<{
+          unreadCount: number;
+        }>
+      ).data.unreadCount;
+      const teacherNotice = await prisma.notification.create({
+        data: {
+          userId: teacherUserId,
+          type: "SYSTEM",
+          title: `Smoke Phase 6 teacher notice ${smokeSuffix}`,
+          body: "Teacher notification smoke body",
+          link: "/notifications",
+          dedupeKey: `${smokeNotificationPrefix}-teacher-a`,
+        },
+      });
+      const studentNotice = await prisma.notification.create({
+        data: {
+          userId: studentUser.userId,
+          type: "SYSTEM",
+          title: `Smoke Phase 6 student notice ${smokeSuffix}`,
+          body: "Student notification smoke body",
+          link: "/notifications",
+          dedupeKey: `${smokeNotificationPrefix}-student-a`,
+        },
+      });
+
+      const teacherUnreadAfterCreateRaw = await expectStatus(
+        await teacherClient.request("/api/v1/notifications/unread-count"),
+        200,
+        "GET teacher unread count after notice",
+      );
+      const teacherUnreadAfterCreate = (
+        JSON.parse(teacherUnreadAfterCreateRaw) as JsonEnvelope<{
+          unreadCount: number;
+        }>
+      ).data.unreadCount;
+      assert.equal(teacherUnreadAfterCreate, teacherUnreadBefore + 1);
+
+      const teacherUnreadListRaw = await expectStatus(
+        await teacherClient.request(
+          "/api/v1/notifications?unreadOnly=true&pageSize=100",
+        ),
+        200,
+        "GET teacher unread notifications",
+      );
+      const teacherUnreadList = JSON.parse(teacherUnreadListRaw) as JsonEnvelope<{
+        items: Array<{
+          id: string;
+          title: string;
+          read: boolean;
+          link: string | null;
+        }>;
+        unreadCount: number;
+      }>;
+      assert.equal(teacherUnreadList.data.unreadCount, teacherUnreadAfterCreate);
+      assert.ok(
+        teacherUnreadList.data.items.some(
+          (item) =>
+            item.id === teacherNotice.id &&
+            item.title === teacherNotice.title &&
+            item.read === false &&
+            item.link === "/notifications",
+        ),
+        "teacher notification list should include the unread notice",
+      );
+
+      const foreignNoticeBody = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/notifications/${studentNotice.id}/read`,
+          { method: "POST", headers: { origin: baseUrl } },
+        ),
+        404,
+        "POST teacher read of another user's notification",
+      );
+      assert.equal(
+        (JSON.parse(foreignNoticeBody) as ErrorEnvelope).error.code,
+        "NOT_FOUND",
+      );
+
+      const markTeacherNoticeRaw = await expectStatus(
+        await teacherClient.request(
+          `/api/v1/notifications/${teacherNotice.id}/read`,
+          { method: "POST", headers: { origin: baseUrl } },
+        ),
+        200,
+        "POST teacher mark own notification read",
+      );
+      const markTeacherNotice = JSON.parse(
+        markTeacherNoticeRaw,
+      ) as JsonEnvelope<{
+        id: string;
+        read: boolean;
+        readAt: string | null;
+      }>;
+      assert.equal(markTeacherNotice.data.id, teacherNotice.id);
+      assert.equal(markTeacherNotice.data.read, true);
+      assert.ok(markTeacherNotice.data.readAt);
+
+      const teacherUnreadAfterReadRaw = await expectStatus(
+        await teacherClient.request("/api/v1/notifications/unread-count"),
+        200,
+        "GET teacher unread count after read",
+      );
+      const teacherUnreadAfterRead = (
+        JSON.parse(teacherUnreadAfterReadRaw) as JsonEnvelope<{
+          unreadCount: number;
+        }>
+      ).data.unreadCount;
+      assert.equal(teacherUnreadAfterRead, teacherUnreadBefore);
+
+      for (const path of [
+        "/api/v1/admin/leaderboards",
+        "/api/v1/admin/reports?type=analytics-summary&format=csv",
+        "/api/v1/student/leaderboard",
+      ]) {
+        const response = await teacherClient.request(path);
+        const body = await expectStatus(response, 403, `GET ${path} as teacher`);
+        assert.equal((JSON.parse(body) as ErrorEnvelope).error.code, "FORBIDDEN");
+      }
+      const teacherRebuildBody = await expectStatus(
+        await teacherClient.request("/api/v1/admin/leaderboards/rebuild", {
+          method: "POST",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({}),
+        }),
+        403,
+        "POST admin leaderboard rebuild as teacher",
+      );
+      assert.equal(
+        (JSON.parse(teacherRebuildBody) as ErrorEnvelope).error.code,
+        "FORBIDDEN",
+      );
+    });
+
     await step("teacher logout clears the session", async () => {
       const logoutResponse = await teacherClient.logout();
       await expectStatus(logoutResponse, 200, "POST /api/auth/signout");
@@ -2424,6 +3201,615 @@ async function main(): Promise<void> {
       );
     });
 
+    console.log("\nPhase 6 admin leaderboards, reports, notifications, and search");
+    await step("Phase 6 admin pages, leaderboards, weights, and rebuilds use live data", async () => {
+      assert.ok(adminId, "admin id should be loaded");
+      assert.ok(seedLabId, "seeded lab id should be loaded");
+      assert.ok(smokeStudentId, "smoke student id should exist");
+      const cseDepartment = await prisma.department.findUnique({
+        where: { code: "CSE" },
+        select: { id: true },
+      });
+      assert.ok(cseDepartment, "seeded CSE department should exist");
+      const baselineAdminAuditIds = (
+        await prisma.auditLog.findMany({
+          where: {
+            action: {
+              in: [
+                "LEADERBOARD_WEIGHTS_UPDATED",
+                "LEADERBOARDS_REBUILT",
+                "ADMIN_REPORT_EXPORTED",
+              ],
+            },
+          },
+          select: { id: true },
+        })
+      ).map((entry) => entry.id);
+
+      const pageChecks: Array<[string, string[]]> = [
+        [
+          "/admin/leaderboards",
+          ["Leaderboards", "College-wide", "Rebuild snapshot", "Easy points"],
+        ],
+        [
+          "/admin/reports",
+          ["Reports", "Analytics summary", "Leaderboard report"],
+        ],
+        [
+          "/admin/settings",
+          ["System settings", "Leaderboard scoring weights", "Easy problem points"],
+        ],
+        ["/notifications", ["Notifications", "Unread", "All"]],
+        ["/search?q=Aarav", ["Search", "Found", "Aarav Mehta"]],
+      ];
+      for (const [path, markers] of pageChecks) {
+        const response = await adminClient.request(path);
+        const body = await expectStatus(response, 200, `GET ${path}`);
+        assert.match(
+          response.headers.get("content-type") ?? "",
+          /text\/html/i,
+          `${path} should render HTML`,
+        );
+        for (const marker of markers) {
+          assert.ok(
+            body.includes(marker),
+            `${path} should include ${JSON.stringify(marker)}`,
+          );
+        }
+        for (const secret of [
+          smokeHiddenInput.trim(),
+          smokeHiddenOutput.trim(),
+          smokeHiddenResultSecret,
+        ]) {
+          assert.ok(
+            !body.includes(secret),
+            `${path} must not expose ${JSON.stringify(secret)}`,
+          );
+        }
+      }
+
+      const collegeBoardResponse = await adminClient.request(
+        "/api/v1/admin/leaderboards?scope=COLLEGE&period=ALL_TIME&limit=50",
+      );
+      const collegeBoardRaw = await expectStatus(
+        collegeBoardResponse,
+        200,
+        "GET admin college leaderboard",
+      );
+      assert.match(
+        collegeBoardResponse.headers.get("cache-control") ?? "",
+        /no-store/i,
+      );
+      assert.equal(
+        collegeBoardResponse.headers.get("x-content-type-options"),
+        "nosniff",
+      );
+      const collegeBoard = JSON.parse(collegeBoardRaw) as JsonEnvelope<{
+        scope: string;
+        scopeId: string;
+        period: string;
+        periodKey: string;
+        totalStudents: number;
+        timeZone: string;
+        entries: Array<{
+          rank: number;
+          points: number;
+          student: { id: string; studentId: string };
+        }>;
+      }>;
+      assert.equal(collegeBoard.data.scope, "COLLEGE");
+      assert.equal(collegeBoard.data.scopeId, "COLLEGE");
+      assert.equal(collegeBoard.data.periodKey, "ALL");
+      assert.ok(collegeBoard.data.timeZone.length > 0);
+      assert.ok(collegeBoard.data.totalStudents >= 1);
+      assert.ok(
+        collegeBoard.data.entries.some(
+          (entry) =>
+            entry.student.id === smokeStudentId &&
+            entry.student.studentId === "STU-2026-0001" &&
+            entry.rank >= 1,
+        ),
+        "seeded student should appear in the college leaderboard",
+      );
+
+      const departmentBoardBody = await expectStatus(
+        await adminClient.request(
+          `/api/v1/admin/leaderboards?scope=DEPARTMENT&scopeId=${cseDepartment.id}&period=WEEKLY`,
+        ),
+        200,
+        "GET admin department leaderboard",
+      );
+      const departmentBoard = JSON.parse(departmentBoardBody) as JsonEnvelope<{
+        scopeId: string;
+        entries: Array<{ student: { id: string } }>;
+      }>;
+      assert.equal(departmentBoard.data.scopeId, cseDepartment.id);
+      assert.ok(
+        departmentBoard.data.entries.some(
+          (entry) => entry.student.id === smokeStudentId,
+        ),
+      );
+
+      const labBoardBody = await expectStatus(
+        await adminClient.request(
+          `/api/v1/admin/leaderboards?scope=LAB&scopeId=${seedLabId}&period=MONTHLY`,
+        ),
+        200,
+        "GET admin lab leaderboard",
+      );
+      const labBoard = JSON.parse(labBoardBody) as JsonEnvelope<{
+        scope: string;
+        scopeCode: string;
+        entries: Array<{ student: { id: string } }>;
+      }>;
+      assert.equal(labBoard.data.scope, "LAB");
+      assert.equal(labBoard.data.scopeCode, "LAB-PROG-1");
+      assert.ok(
+        labBoard.data.entries.some(
+          (entry) => entry.student.id === smokeStudentId,
+        ),
+      );
+
+      const unknownLabBody = await expectStatus(
+        await adminClient.request(
+          `/api/v1/admin/leaderboards?scope=LAB&scopeId=${randomUUID()}`,
+        ),
+        404,
+        "GET admin unknown lab leaderboard",
+      );
+      assert.equal(
+        (JSON.parse(unknownLabBody) as ErrorEnvelope).error.code,
+        "NOT_FOUND",
+      );
+
+      const weightsMissingOrigin = await adminClient.request(
+        "/api/v1/admin/leaderboards/weights",
+        {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ easyPoints: 12 }),
+        },
+      );
+      const weightsMissingOriginBody = await expectStatus(
+        weightsMissingOrigin,
+        403,
+        "PUT admin leaderboard weights without origin",
+      );
+      assert.equal(
+        (JSON.parse(weightsMissingOriginBody) as ErrorEnvelope).error.code,
+        "CSRF_ORIGIN_MISSING",
+      );
+
+      const weightsResponse = await adminClient.request(
+        "/api/v1/admin/leaderboards/weights",
+        {
+          method: "PUT",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({ easyPoints: 12 }),
+        },
+      );
+      const weightsBody = await expectStatus(
+        weightsResponse,
+        200,
+        "PUT admin leaderboard weights",
+      );
+      const weightsPayload = JSON.parse(weightsBody) as JsonEnvelope<{
+        previous: { easyPoints: number };
+        weights: { easyPoints: number };
+        rebuild: { snapshots: number; computedAt: string };
+      }>;
+      assert.equal(weightsPayload.data.weights.easyPoints, 12);
+      assert.equal(typeof weightsPayload.data.previous.easyPoints, "number");
+      assert.equal(typeof weightsPayload.data.rebuild.snapshots, "number");
+      const storedWeights = await prisma.systemSetting.findUniqueOrThrow({
+        where: { key: "leaderboard.weights" },
+      });
+      assert.equal(storedWeights.updatedById, adminId);
+      assert.equal(
+        (storedWeights.value as { easyPoints?: number }).easyPoints,
+        12,
+      );
+
+      const rebuildMissingOrigin = await adminClient.request(
+        "/api/v1/admin/leaderboards/rebuild",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scope: "COLLEGE", period: "ALL_TIME" }),
+        },
+      );
+      const rebuildMissingOriginBody = await expectStatus(
+        rebuildMissingOrigin,
+        403,
+        "POST admin leaderboard rebuild without origin",
+      );
+      assert.equal(
+        (JSON.parse(rebuildMissingOriginBody) as ErrorEnvelope).error.code,
+        "CSRF_ORIGIN_MISSING",
+      );
+
+      const rebuildResponse = await adminClient.request(
+        "/api/v1/admin/leaderboards/rebuild",
+        {
+          method: "POST",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({ scope: "COLLEGE", period: "ALL_TIME" }),
+        },
+      );
+      const rebuildBody = await expectStatus(
+        rebuildResponse,
+        200,
+        "POST admin leaderboard rebuild",
+      );
+      const rebuildPayload = JSON.parse(rebuildBody) as JsonEnvelope<{
+        scopes: number;
+        periods: string[];
+        snapshots: number;
+      }>;
+      assert.equal(rebuildPayload.data.scopes, 1);
+      assert.deepEqual(rebuildPayload.data.periods, ["ALL_TIME"]);
+      assert.ok(rebuildPayload.data.snapshots >= 1);
+
+      const adminSearchBody = await expectStatus(
+        await adminClient.request("/api/v1/search?q=Aarav&limit=10"),
+        200,
+        "GET admin search",
+      );
+      const adminSearch = JSON.parse(adminSearchBody) as JsonEnvelope<{
+        role: string;
+        total: number;
+        groups: Array<{
+          key: string;
+          items: Array<{ id: string; title: string }>;
+        }>;
+      }>;
+      assert.equal(adminSearch.data.role, "SUPER_ADMIN");
+      assert.ok(adminSearch.data.total >= 1);
+      assert.ok(
+        adminSearch.data.groups.some(
+          (group) =>
+            group.key === "students" &&
+            group.items.some((item) => item.id === smokeStudentId),
+        ),
+      );
+      const adminSearchSerialized = JSON.stringify(adminSearch.data);
+      assert.ok(!adminSearchSerialized.includes(smokeHiddenInput.trim()));
+      assert.ok(!adminSearchSerialized.includes(smokeHiddenOutput.trim()));
+
+      const hiddenSearchBody = await expectStatus(
+        await adminClient.request(
+          `/api/v1/search?q=${encodeURIComponent(smokeHiddenInput.trim())}`,
+        ),
+        200,
+        "GET admin search for hidden test token",
+      );
+      const hiddenSearch = JSON.parse(hiddenSearchBody) as JsonEnvelope<{
+        total: number;
+        groups: unknown[];
+      }>;
+      assert.equal(hiddenSearch.data.total, 0);
+      assert.deepEqual(hiddenSearch.data.groups, []);
+
+      const adminAnnouncementSearchBody = await expectStatus(
+        await adminClient.request("/api/v1/search?q=Welcome&limit=10"),
+        200,
+        "GET admin search for announcements",
+      );
+      const adminAnnouncementSearch = JSON.parse(
+        adminAnnouncementSearchBody,
+      ) as JsonEnvelope<{
+        groups: Array<{
+          key: string;
+          items: Array<{ title: string; href: string }>;
+        }>;
+      }>;
+      const adminAnnouncementGroup = adminAnnouncementSearch.data.groups.find(
+        (group) => group.key === "announcements",
+      );
+      assert.ok(
+        adminAnnouncementGroup?.items.some(
+          (item) =>
+            item.title.includes("Welcome to the 2026-2027 academic session") &&
+            item.href.startsWith("/admin/announcements?q="),
+        ),
+        "admin search should return announcements with admin hrefs",
+      );
+
+      const adminNotificationsRaw = await expectStatus(
+        await adminClient.request("/api/v1/notifications?pageSize=10"),
+        200,
+        "GET admin notifications",
+      );
+      const adminNotifications = JSON.parse(adminNotificationsRaw) as JsonEnvelope<{
+        items: unknown[];
+        unreadCount: number;
+        meta: { page: number; pageSize: number };
+      }>;
+      assert.ok(Array.isArray(adminNotifications.data.items));
+      assert.equal(typeof adminNotifications.data.unreadCount, "number");
+      assert.equal(adminNotifications.data.meta.page, 1);
+      const adminUnreadRaw = await expectStatus(
+        await adminClient.request("/api/v1/notifications/unread-count"),
+        200,
+        "GET admin unread notification count",
+      );
+      const adminUnread = JSON.parse(adminUnreadRaw) as JsonEnvelope<{
+        unreadCount: number;
+      }>;
+      assert.equal(
+        adminUnread.data.unreadCount,
+        adminNotifications.data.unreadCount,
+      );
+
+      for (const path of [
+        "/api/v1/teacher/leaderboard",
+        "/api/v1/teacher/reports?type=leaderboard",
+        "/api/v1/student/leaderboard",
+      ]) {
+        const response = await adminClient.request(path);
+        const body = await expectStatus(response, 403, `GET ${path} as admin`);
+        assert.equal((JSON.parse(body) as ErrorEnvelope).error.code, "FORBIDDEN");
+      }
+
+      const newAdminAudits = await prisma.auditLog.findMany({
+        where: {
+          action: {
+            in: [
+              "LEADERBOARD_WEIGHTS_UPDATED",
+              "LEADERBOARDS_REBUILT",
+              "ADMIN_REPORT_EXPORTED",
+            ],
+          },
+          ...(baselineAdminAuditIds.length > 0
+            ? { id: { notIn: baselineAdminAuditIds } }
+            : {}),
+        },
+        orderBy: { createdAt: "asc" },
+      });
+      const weightAudit = newAdminAudits.find(
+        (entry) => entry.action === "LEADERBOARD_WEIGHTS_UPDATED",
+      );
+      assert.ok(weightAudit, "leaderboard weight update should be audited");
+      assert.equal(weightAudit.actorId, adminId);
+      assert.equal(weightAudit.entityType, "SystemSetting");
+      assert.equal(
+        (weightAudit.metadata as { after?: { easyPoints?: number } }).after
+          ?.easyPoints,
+        12,
+      );
+      const rebuildAudit = newAdminAudits.find(
+        (entry) => entry.action === "LEADERBOARDS_REBUILT",
+      );
+      assert.ok(rebuildAudit, "leaderboard rebuild should be audited");
+      assert.equal(rebuildAudit.actorId, adminId);
+      assert.equal(rebuildAudit.entityType, "Leaderboard");
+      const rebuildMetadata = rebuildAudit.metadata as {
+        scope?: string;
+        period?: string;
+      };
+      assert.equal(rebuildMetadata.scope, "COLLEGE");
+      assert.equal(rebuildMetadata.period, "ALL_TIME");
+      for (const entry of newAdminAudits) {
+        smokeAuditLogIds.push(entry.id);
+      }
+    });
+
+    await step("Phase 6 admin CSV/PDF reports contain live authorized data and audit each download", async () => {
+      assert.ok(adminId, "admin id should be loaded");
+      assert.ok(seedLabId, "seeded lab id should be loaded");
+      const baselineReportAuditIds = (
+        await prisma.auditLog.findMany({
+          where: { action: "ADMIN_REPORT_EXPORTED" },
+          select: { id: true },
+        })
+      ).map((entry) => entry.id);
+
+      const leaderboardCsvResponse = await adminClient.request(
+        "/api/v1/admin/reports?type=leaderboard&format=csv&scope=COLLEGE&period=ALL_TIME",
+      );
+      const leaderboardCsvBytes = new Uint8Array(
+        await leaderboardCsvResponse.arrayBuffer(),
+      );
+      assert.equal(
+        leaderboardCsvResponse.status,
+        200,
+        "admin leaderboard CSV report",
+      );
+      assert.equal(
+        leaderboardCsvResponse.headers.get("content-type"),
+        "text/csv; charset=utf-8",
+      );
+      assert.match(
+        leaderboardCsvResponse.headers.get("content-disposition") ?? "",
+        /^attachment; filename="leaderboard-college-all_time-\d{4}-\d{2}-\d{2}\.csv"$/,
+      );
+      assert.equal(
+        leaderboardCsvResponse.headers.get("x-content-type-options"),
+        "nosniff",
+      );
+      assert.equal(
+        leaderboardCsvResponse.headers.get("cache-control"),
+        "private, no-store, max-age=0",
+      );
+      assert.ok(
+        leaderboardCsvBytes[0] === 0xef &&
+          leaderboardCsvBytes[1] === 0xbb &&
+          leaderboardCsvBytes[2] === 0xbf,
+        "admin leaderboard CSV should include a UTF-8 BOM",
+      );
+      const leaderboardCsv = new TextDecoder("utf-8", {
+        ignoreBOM: true,
+      }).decode(leaderboardCsvBytes);
+      assert.ok(
+        leaderboardCsv.includes(
+          "Rank,Student ID,Roll Number,Student Name,Department Code,Department,Points",
+        ),
+      );
+      assert.ok(leaderboardCsv.includes("STU-2026-0001"));
+      for (const secret of [
+        smokeHiddenInput.trim(),
+        smokeHiddenOutput.trim(),
+        smokeHiddenResultSecret,
+      ]) {
+        assert.ok(
+          !leaderboardCsv.includes(secret),
+          "admin leaderboard CSV must not expose hidden tests",
+        );
+      }
+
+      const leaderboardPdfResponse = await adminClient.request(
+        `/api/v1/admin/reports?type=leaderboard&format=pdf&scope=LAB&scopeId=${seedLabId}&period=ALL_TIME`,
+      );
+      const leaderboardPdfBytes = new Uint8Array(
+        await leaderboardPdfResponse.arrayBuffer(),
+      );
+      assert.equal(
+        leaderboardPdfResponse.status,
+        200,
+        "admin leaderboard PDF report",
+      );
+      assert.equal(
+        leaderboardPdfResponse.headers.get("content-type"),
+        "application/pdf",
+      );
+      assert.match(
+        leaderboardPdfResponse.headers.get("content-disposition") ?? "",
+        /^attachment; filename="leaderboard-lab-[a-z0-9-]+-all_time-\d{4}-\d{2}-\d{2}\.pdf"$/,
+      );
+      assert.equal(
+        leaderboardPdfResponse.headers.get("x-content-type-options"),
+        "nosniff",
+      );
+      const leaderboardPdfText =
+        new TextDecoder("latin1").decode(leaderboardPdfBytes);
+      assert.ok(leaderboardPdfText.startsWith("%PDF-1.4"));
+      assert.ok(leaderboardPdfText.includes("Leaderboard"));
+      assert.ok(leaderboardPdfText.includes("LAB-PROG-1"));
+      for (const secret of [
+        smokeHiddenInput.trim(),
+        smokeHiddenOutput.trim(),
+        smokeHiddenResultSecret,
+      ]) {
+        assert.ok(
+          !leaderboardPdfText.includes(secret),
+          "admin leaderboard PDF must not expose hidden tests",
+        );
+      }
+
+      const reportCsvChecks: Array<{
+        type: string;
+        markers: string[];
+      }> = [
+        {
+          type: "department-performance",
+          markers: ["Department Code,Department,Students", "CSE"],
+        },
+        {
+          type: "lab-performance",
+          markers: ["Lab Code,Lab,Status", "LAB-PROG-1"],
+        },
+        {
+          type: "analytics-summary",
+          markers: ["Category,Metric,Value", "Students total"],
+        },
+      ];
+      for (const check of reportCsvChecks) {
+        const response = await adminClient.request(
+          `/api/v1/admin/reports?type=${check.type}&format=csv&scope=COLLEGE`,
+        );
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        assert.equal(response.status, 200, `admin ${check.type} CSV report`);
+        assert.equal(response.headers.get("content-type"), "text/csv; charset=utf-8");
+        assert.ok(
+          bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf,
+          `admin ${check.type} CSV should include a UTF-8 BOM`,
+        );
+        const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+        for (const marker of check.markers) {
+          assert.ok(
+            text.includes(marker),
+            `admin ${check.type} CSV should include ${JSON.stringify(marker)}`,
+          );
+        }
+        for (const secret of [
+          smokeHiddenInput.trim(),
+          smokeHiddenOutput.trim(),
+          smokeHiddenResultSecret,
+        ]) {
+          assert.ok(
+            !text.includes(secret),
+            `admin ${check.type} CSV must not expose hidden tests`,
+          );
+        }
+      }
+
+      const summaryPdfResponse = await adminClient.request(
+        "/api/v1/admin/reports?type=analytics-summary&format=pdf&scope=COLLEGE",
+      );
+      const summaryPdfBytes = new Uint8Array(
+        await summaryPdfResponse.arrayBuffer(),
+      );
+      assert.equal(summaryPdfResponse.status, 200, "admin summary PDF report");
+      assert.equal(
+        summaryPdfResponse.headers.get("content-type"),
+        "application/pdf",
+      );
+      assert.match(
+        summaryPdfResponse.headers.get("content-disposition") ?? "",
+        /^attachment; filename="analytics-summary-\d{4}-\d{2}-\d{2}\.pdf"$/,
+      );
+      const summaryPdfText = new TextDecoder("latin1").decode(summaryPdfBytes);
+      assert.ok(summaryPdfText.startsWith("%PDF-1.4"));
+      assert.ok(summaryPdfText.includes("College Analytics Summary"));
+
+      const unknownLabBody = await expectStatus(
+        await adminClient.request(
+          `/api/v1/admin/reports?type=leaderboard&format=csv&scope=LAB&scopeId=${randomUUID()}`,
+        ),
+        404,
+        "GET admin report for unknown lab",
+      );
+      assert.equal(
+        (JSON.parse(unknownLabBody) as ErrorEnvelope).error.code,
+        "NOT_FOUND",
+      );
+
+      const newReportAudits = await prisma.auditLog.findMany({
+        where: {
+          action: "ADMIN_REPORT_EXPORTED",
+          ...(baselineReportAuditIds.length > 0
+            ? { id: { notIn: baselineReportAuditIds } }
+            : {}),
+        },
+        orderBy: { createdAt: "asc" },
+      });
+      assert.equal(newReportAudits.length, 6);
+      const reportKinds = newReportAudits.map((entry) => {
+        const metadata = entry.metadata as {
+          type?: string;
+          format?: string;
+          rowCount?: number;
+        };
+        return `${metadata.type}:${metadata.format}:${typeof metadata.rowCount}`;
+      });
+      assert.deepEqual(
+        reportKinds.sort(),
+        [
+          "analytics-summary:csv:number",
+          "analytics-summary:pdf:number",
+          "department-performance:csv:number",
+          "lab-performance:csv:number",
+          "leaderboard:csv:number",
+          "leaderboard:pdf:number",
+        ].sort(),
+      );
+      for (const entry of newReportAudits) {
+        assert.equal(entry.actorId, adminId);
+        assert.equal(entry.entityType, "Report");
+        smokeAuditLogIds.push(entry.id);
+      }
+    });
+
     console.log("\nStudent role");
     const studentClient = new HttpClient(baseUrl, smokeIp);
     await step("student signs in, sees student pages, and is blocked from admin/teacher pages", async () => {
@@ -2701,6 +4087,521 @@ async function main(): Promise<void> {
         "GET unknown student submission",
       );
       assert.equal((JSON.parse(missingBody) as ErrorEnvelope).error.code, "NOT_FOUND");
+    });
+
+    console.log("\nPhase 6 student leaderboard, notifications, and search");
+    await step("Phase 6 student leaderboard, shared pages, search, and notifications stay scoped", async () => {
+      assert.ok(studentUserId, "student user id should be loaded");
+      assert.ok(smokeStudentId, "smoke student id should exist");
+      assert.ok(seedLabId, "seeded lab id should be loaded");
+      assert.ok(seedAssignmentId, "seeded assignment id should be loaded");
+      assert.ok(smokeDraftAssignmentId, "smoke draft assignment id must exist");
+      const cse = await prisma.department.findUniqueOrThrow({
+        where: { code: "CSE" },
+        select: { id: true },
+      });
+      const ece = await prisma.department.findUniqueOrThrow({
+        where: { code: "ECE" },
+        select: { id: true },
+      });
+      const draftLab = await prisma.lab.findUniqueOrThrow({
+        where: { code: "LAB-NET-1" },
+        select: { id: true },
+      });
+
+      const pageChecks: Array<[string, string[]]> = [
+        [
+          "/student/leaderboard",
+          [
+            "Leaderboard",
+            "Your standing",
+            "Rank",
+            "Total points",
+            "STU-2026-0001",
+          ],
+        ],
+        [
+          "/student/leaderboard?scope=DEPARTMENT&period=ALL_TIME",
+          ["Your standing", "CSE"],
+        ],
+        [
+          `/student/leaderboard?scope=LAB&scopeId=${seedLabId}&period=WEEKLY`,
+          ["Your standing", "LAB-PROG-1"],
+        ],
+        ["/notifications", ["Notifications", "Unread", "All"]],
+        [
+          "/search?q=Loops",
+          ["Search", "Found", "Loops and Number Basics"],
+        ],
+      ];
+      for (const [path, markers] of pageChecks) {
+        const response = await studentClient.request(path);
+        const body = await expectStatus(response, 200, `GET ${path}`);
+        assert.match(
+          response.headers.get("content-type") ?? "",
+          /text\/html/i,
+          `${path} should render HTML`,
+        );
+        for (const marker of markers) {
+          assert.ok(
+            body.includes(marker),
+            `${path} should include ${JSON.stringify(marker)}`,
+          );
+        }
+        for (const secret of [
+          smokeHiddenInput.trim(),
+          smokeHiddenOutput.trim(),
+          smokeHiddenResultSecret,
+        ]) {
+          assert.ok(
+            !body.includes(secret),
+            `${path} must not expose ${JSON.stringify(secret)}`,
+          );
+        }
+      }
+
+      const collegeBoardResponse = await studentClient.request(
+        "/api/v1/student/leaderboard?scope=COLLEGE&period=ALL_TIME&limit=50",
+      );
+      const collegeBoardRaw = await expectStatus(
+        collegeBoardResponse,
+        200,
+        "GET student college leaderboard",
+      );
+      assert.match(
+        collegeBoardResponse.headers.get("cache-control") ?? "",
+        /no-store/i,
+      );
+      assert.equal(
+        collegeBoardResponse.headers.get("x-content-type-options"),
+        "nosniff",
+      );
+      const collegeBoard = JSON.parse(collegeBoardRaw) as JsonEnvelope<{
+        scope: string;
+        scopeId: string;
+        periodKey: string;
+        totalStudents: number;
+        ownStudentId: string;
+        ownEntry: {
+          rank: number;
+          points: number;
+          isCurrentStudent: boolean;
+          student: { id: string; studentId: string };
+        } | null;
+        entries: Array<{
+          rank: number;
+          isCurrentStudent: boolean;
+          student: { id: string; studentId: string };
+        }>;
+      }>;
+      assert.equal(collegeBoard.data.scope, "COLLEGE");
+      assert.equal(collegeBoard.data.scopeId, "COLLEGE");
+      assert.equal(collegeBoard.data.periodKey, "ALL");
+      assert.ok(collegeBoard.data.totalStudents >= 1);
+      assert.equal(collegeBoard.data.ownStudentId, smokeStudentId);
+      assert.ok(collegeBoard.data.ownEntry, "student should have an own entry");
+      assert.equal(collegeBoard.data.ownEntry.student.id, smokeStudentId);
+      assert.equal(collegeBoard.data.ownEntry.student.studentId, "STU-2026-0001");
+      assert.equal(collegeBoard.data.ownEntry.isCurrentStudent, true);
+      assert.ok(collegeBoard.data.ownEntry.rank >= 1);
+      assert.ok(
+        collegeBoard.data.entries.some(
+          (entry) =>
+            entry.student.id === smokeStudentId && entry.isCurrentStudent,
+        ),
+        "student leaderboard entries should highlight the current student",
+      );
+      assert.ok(!collegeBoardRaw.includes(smokeHiddenInput.trim()));
+      assert.ok(!collegeBoardRaw.includes(smokeHiddenOutput.trim()));
+
+      const departmentBoardBody = await expectStatus(
+        await studentClient.request(
+          "/api/v1/student/leaderboard?scope=DEPARTMENT&period=ALL_TIME",
+        ),
+        200,
+        "GET student department leaderboard",
+      );
+      const departmentBoard = JSON.parse(departmentBoardBody) as JsonEnvelope<{
+        scope: string;
+        scopeId: string;
+        scopeCode: string | null;
+        ownEntry: { student: { id: string } } | null;
+        entries: Array<{ student: { id: string } }>;
+      }>;
+      assert.equal(departmentBoard.data.scope, "DEPARTMENT");
+      assert.equal(departmentBoard.data.scopeId, cse.id);
+      assert.equal(departmentBoard.data.scopeCode, "CSE");
+      assert.equal(departmentBoard.data.ownEntry?.student.id, smokeStudentId);
+      assert.ok(
+        departmentBoard.data.entries.some(
+          (entry) => entry.student.id === smokeStudentId,
+        ),
+      );
+
+      const labBoardBody = await expectStatus(
+        await studentClient.request(
+          `/api/v1/student/leaderboard?scope=LAB&scopeId=${seedLabId}&period=WEEKLY`,
+        ),
+        200,
+        "GET student lab leaderboard",
+      );
+      const labBoard = JSON.parse(labBoardBody) as JsonEnvelope<{
+        scope: string;
+        scopeId: string;
+        scopeCode: string | null;
+        ownEntry: { student: { id: string } } | null;
+        entries: Array<{ student: { id: string } }>;
+      }>;
+      assert.equal(labBoard.data.scope, "LAB");
+      assert.equal(labBoard.data.scopeId, seedLabId);
+      assert.equal(labBoard.data.scopeCode, "LAB-PROG-1");
+      assert.equal(labBoard.data.ownEntry?.student.id, smokeStudentId);
+      assert.ok(
+        labBoard.data.entries.some(
+          (entry) => entry.student.id === smokeStudentId,
+        ),
+      );
+
+      const crossDepartmentBody = await expectStatus(
+        await studentClient.request(
+          `/api/v1/student/leaderboard?scope=DEPARTMENT&scopeId=${ece.id}`,
+        ),
+        404,
+        "GET student cross-department leaderboard",
+      );
+      assert.equal(
+        (JSON.parse(crossDepartmentBody) as ErrorEnvelope).error.code,
+        "NOT_FOUND",
+      );
+      const crossLabBody = await expectStatus(
+        await studentClient.request(
+          `/api/v1/student/leaderboard?scope=LAB&scopeId=${draftLab.id}`,
+        ),
+        404,
+        "GET student unenrolled lab leaderboard",
+      );
+      assert.equal(
+        (JSON.parse(crossLabBody) as ErrorEnvelope).error.code,
+        "NOT_FOUND",
+      );
+      const missingLabBody = await expectStatus(
+        await studentClient.request(
+          "/api/v1/student/leaderboard?scope=LAB",
+        ),
+        422,
+        "GET student lab leaderboard without scopeId",
+      );
+      assert.equal(
+        (JSON.parse(missingLabBody) as ErrorEnvelope).error.code,
+        "VALIDATION_ERROR",
+      );
+
+      for (const path of [
+        "/api/v1/admin/leaderboards",
+        "/api/v1/admin/reports?type=analytics-summary&format=csv",
+        "/api/v1/teacher/leaderboard",
+        "/api/v1/teacher/reports?type=leaderboard&format=csv",
+      ]) {
+        const response = await studentClient.request(path);
+        const body = await expectStatus(response, 403, `GET ${path} as student`);
+        assert.equal((JSON.parse(body) as ErrorEnvelope).error.code, "FORBIDDEN");
+      }
+      const weightsBody = await expectStatus(
+        await studentClient.request("/api/v1/admin/leaderboards/weights", {
+          method: "PUT",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({ easyPoints: 15 }),
+        }),
+        403,
+        "PUT admin leaderboard weights as student",
+      );
+      assert.equal(
+        (JSON.parse(weightsBody) as ErrorEnvelope).error.code,
+        "FORBIDDEN",
+      );
+      const rebuildBody = await expectStatus(
+        await studentClient.request("/api/v1/admin/leaderboards/rebuild", {
+          method: "POST",
+          headers: { origin: baseUrl, "content-type": "application/json" },
+          body: JSON.stringify({}),
+        }),
+        403,
+        "POST admin leaderboard rebuild as student",
+      );
+      assert.equal(
+        (JSON.parse(rebuildBody) as ErrorEnvelope).error.code,
+        "FORBIDDEN",
+      );
+
+      const studentSearchBody = await expectStatus(
+        await studentClient.request("/api/v1/search?q=Loops&limit=10"),
+        200,
+        "GET student search for assignments",
+      );
+      const studentSearch = JSON.parse(studentSearchBody) as JsonEnvelope<{
+        role: string;
+        total: number;
+        groups: Array<{
+          key: string;
+          items: Array<{ id: string; title: string; href: string }>;
+        }>;
+      }>;
+      assert.equal(studentSearch.data.role, "STUDENT");
+      assert.ok(studentSearch.data.total >= 1);
+      assert.ok(
+        studentSearch.data.groups.every((group) =>
+          ["assignments", "problems", "labs", "announcements"].includes(
+            group.key,
+          ),
+        ),
+        "student search must not return admin or teacher-only groups",
+      );
+      const assignmentGroup = studentSearch.data.groups.find(
+        (group) => group.key === "assignments",
+      );
+      assert.ok(
+        assignmentGroup?.items.some(
+          (item) =>
+            item.id === seedAssignmentId &&
+            item.title === "Loops and Number Basics" &&
+            item.href === `/student/assignments/${seedAssignmentId}`,
+        ),
+        "student search should include the targeted seeded assignment",
+      );
+      const studentSearchSerialized = JSON.stringify(studentSearch.data);
+      assert.ok(!studentSearchSerialized.includes(smokeHiddenInput.trim()));
+      assert.ok(!studentSearchSerialized.includes(smokeHiddenOutput.trim()));
+
+      const labSearchBody = await expectStatus(
+        await studentClient.request("/api/v1/search?q=LAB-PROG-1"),
+        200,
+        "GET student search for enrolled lab",
+      );
+      const labSearch = JSON.parse(labSearchBody) as JsonEnvelope<{
+        groups: Array<{
+          key: string;
+          items: Array<{ id: string; href: string }>;
+        }>;
+      }>;
+      const labGroup = labSearch.data.groups.find(
+        (group) => group.key === "labs",
+      );
+      assert.ok(
+        labGroup?.items.some(
+          (item) => item.id === seedLabId && item.href === "/student/labs",
+        ),
+        "student search should include enrolled labs only",
+      );
+      const unenrolledLabSearchBody = await expectStatus(
+        await studentClient.request("/api/v1/search?q=LAB-NET-1"),
+        200,
+        "GET student search for unenrolled lab",
+      );
+      const unenrolledLabSearch = JSON.parse(
+        unenrolledLabSearchBody,
+      ) as JsonEnvelope<{ total: number; groups: unknown[] }>;
+      assert.equal(unenrolledLabSearch.data.total, 0);
+      assert.deepEqual(unenrolledLabSearch.data.groups, []);
+
+      const draftSearchBody = await expectStatus(
+        await studentClient.request(
+          `/api/v1/search?q=${encodeURIComponent(`Smoke Draft Assignment ${smokeSuffix}`)}`,
+        ),
+        200,
+        "GET student search for draft assignment",
+      );
+      const draftSearch = JSON.parse(draftSearchBody) as JsonEnvelope<{
+        total: number;
+        groups: unknown[];
+      }>;
+      assert.equal(draftSearch.data.total, 0);
+      assert.deepEqual(draftSearch.data.groups, []);
+      const hiddenStudentSearchBody = await expectStatus(
+        await studentClient.request(
+          `/api/v1/search?q=${encodeURIComponent(smokeHiddenInput.trim())}`,
+        ),
+        200,
+        "GET student search for hidden test token",
+      );
+      const hiddenStudentSearch = JSON.parse(
+        hiddenStudentSearchBody,
+      ) as JsonEnvelope<{ total: number; groups: unknown[] }>;
+      assert.equal(hiddenStudentSearch.data.total, 0);
+      assert.deepEqual(hiddenStudentSearch.data.groups, []);
+
+      const studentNotice = await prisma.notification.findUniqueOrThrow({
+        where: { dedupeKey: `${smokeNotificationPrefix}-student-a` },
+      });
+      assert.equal(studentNotice.userId, studentUserId);
+      const teacherNotice = await prisma.notification.findUniqueOrThrow({
+        where: { dedupeKey: `${smokeNotificationPrefix}-teacher-a` },
+      });
+      const studentUnreadBeforeRaw = await expectStatus(
+        await studentClient.request("/api/v1/notifications/unread-count"),
+        200,
+        "GET student unread count before read",
+      );
+      const studentUnreadBefore = (
+        JSON.parse(studentUnreadBeforeRaw) as JsonEnvelope<{
+          unreadCount: number;
+        }>
+      ).data.unreadCount;
+      assert.ok(studentUnreadBefore >= 1);
+
+      const unreadListRaw = await expectStatus(
+        await studentClient.request(
+          "/api/v1/notifications?unreadOnly=true&pageSize=100",
+        ),
+        200,
+        "GET student unread notifications",
+      );
+      const unreadList = JSON.parse(unreadListRaw) as JsonEnvelope<{
+        items: Array<{
+          id: string;
+          title: string;
+          read: boolean;
+          link: string | null;
+          type: string;
+        }>;
+        unreadCount: number;
+      }>;
+      assert.equal(unreadList.data.unreadCount, studentUnreadBefore);
+      assert.ok(
+        unreadList.data.items.some(
+          (item) =>
+            item.id === studentNotice.id &&
+            item.title === studentNotice.title &&
+            item.read === false &&
+            item.link === "/notifications" &&
+            item.type === "SYSTEM",
+        ),
+        "student notification list should include the unread notice",
+      );
+
+      const readWithoutOrigin = await studentClient.request(
+        `/api/v1/notifications/${studentNotice.id}/read`,
+        { method: "POST" },
+      );
+      const readWithoutOriginBody = await expectStatus(
+        readWithoutOrigin,
+        403,
+        "POST student notification read without origin",
+      );
+      assert.equal(
+        (JSON.parse(readWithoutOriginBody) as ErrorEnvelope).error.code,
+        "CSRF_ORIGIN_MISSING",
+      );
+      const foreignReadRaw = await studentClient.request(
+        `/api/v1/notifications/${teacherNotice.id}/read`,
+        { method: "POST", headers: { origin: baseUrl } },
+      );
+      const foreignReadBody = await expectStatus(
+        foreignReadRaw,
+        404,
+        "POST student read of teacher notification",
+      );
+      assert.equal(
+        (JSON.parse(foreignReadBody) as ErrorEnvelope).error.code,
+        "NOT_FOUND",
+      );
+      const markStudentNoticeRaw = await expectStatus(
+        await studentClient.request(
+          `/api/v1/notifications/${studentNotice.id}/read`,
+          { method: "POST", headers: { origin: baseUrl } },
+        ),
+        200,
+        "POST student mark own notification read",
+      );
+      const markStudentNotice = JSON.parse(
+        markStudentNoticeRaw,
+      ) as JsonEnvelope<{
+        id: string;
+        read: boolean;
+        readAt: string | null;
+      }>;
+      assert.equal(markStudentNotice.data.id, studentNotice.id);
+      assert.equal(markStudentNotice.data.read, true);
+      assert.ok(markStudentNotice.data.readAt);
+      const unreadAfterOneRaw = await expectStatus(
+        await studentClient.request("/api/v1/notifications/unread-count"),
+        200,
+        "GET student unread count after marking one read",
+      );
+      const unreadAfterOne = (
+        JSON.parse(unreadAfterOneRaw) as JsonEnvelope<{
+          unreadCount: number;
+        }>
+      ).data.unreadCount;
+      assert.equal(unreadAfterOne, studentUnreadBefore - 1);
+
+      const studentNoticeB = await prisma.notification.create({
+        data: {
+          userId: studentUserId,
+          type: "GRADE",
+          title: `Smoke Phase 6 student notice B ${smokeSuffix}`,
+          body: "Second student notification smoke body",
+          link: "/notifications",
+          dedupeKey: `${smokeNotificationPrefix}-student-b`,
+        },
+      });
+      const readAllWithoutOrigin = await studentClient.request(
+        "/api/v1/notifications/read-all",
+        { method: "POST" },
+      );
+      const readAllWithoutOriginBody = await expectStatus(
+        readAllWithoutOrigin,
+        403,
+        "POST student notifications read-all without origin",
+      );
+      assert.equal(
+        (JSON.parse(readAllWithoutOriginBody) as ErrorEnvelope).error.code,
+        "CSRF_ORIGIN_MISSING",
+      );
+      const readAllRaw = await expectStatus(
+        await studentClient.request("/api/v1/notifications/read-all", {
+          method: "POST",
+          headers: { origin: baseUrl },
+        }),
+        200,
+        "POST student notifications read-all",
+      );
+      const readAll = JSON.parse(readAllRaw) as JsonEnvelope<{
+        updated: number;
+        unreadCount: number;
+      }>;
+      assert.ok(readAll.data.updated >= 1);
+      assert.equal(readAll.data.unreadCount, 0);
+      const unreadAfterAllBody = await expectStatus(
+        await studentClient.request(
+          "/api/v1/notifications?unreadOnly=true&pageSize=100",
+        ),
+        200,
+        "GET student unread notifications after read-all",
+      );
+      const unreadAfterAll = JSON.parse(unreadAfterAllBody) as JsonEnvelope<{
+        items: unknown[];
+        unreadCount: number;
+      }>;
+      assert.equal(unreadAfterAll.data.items.length, 0);
+      assert.equal(unreadAfterAll.data.unreadCount, 0);
+      const allNotificationsBody = await expectStatus(
+        await studentClient.request("/api/v1/notifications?pageSize=100"),
+        200,
+        "GET student all notifications after read-all",
+      );
+      const allNotifications = JSON.parse(allNotificationsBody) as JsonEnvelope<{
+        items: Array<{ id: string; read: boolean }>;
+      }>;
+      assert.ok(
+        allNotifications.data.items.some(
+          (item) => item.id === studentNotice.id && item.read === true,
+        ),
+      );
+      assert.ok(
+        allNotifications.data.items.some(
+          (item) => item.id === studentNoticeB.id && item.read === true,
+        ),
+      );
     });
 
     await step("student evaluation reveals only own finalized grade with no hidden tests or internal notes", async () => {
@@ -3329,6 +5230,13 @@ async function main(): Promise<void> {
       smokeAuditLogIds,
     );
     await cleanupSmokeDepartment(smokeDepartmentId);
+    await cleanupSmokePhase6({
+      weightsBackup: phase6WeightsBackup,
+      leaderboardBackup: phase6LeaderboardBackup,
+      notificationPrefix: smokeNotificationPrefix,
+      baselineUnreadNotificationIds,
+      auditLogIds: smokeAuditLogIds,
+    });
     const rateLimitUserIds = [adminId, studentUserId, throwawayUserId].filter(
       (id): id is string => typeof id === "string",
     );

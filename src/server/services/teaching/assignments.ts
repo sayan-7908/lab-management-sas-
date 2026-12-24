@@ -9,6 +9,7 @@ import { prisma } from "@/server/db/prisma";
 import {
   recalculateAssignmentGradesForAssignmentTx,
 } from "@/server/services/grading/engine";
+import { markLeaderboardDirty } from "@/server/services/leaderboards";
 import {
   pageMeta,
   rethrowPrismaError,
@@ -717,6 +718,7 @@ async function updateAssignmentCore(
   } catch (error) {
     rethrowPrismaError(error);
   }
+  await markLeaderboardDirty();
 }
 
 export async function updateTeacherAssignment(
@@ -807,6 +809,7 @@ async function publishAssignmentCore(
   } catch (error) {
     rethrowPrismaError(error);
   }
+  await markLeaderboardDirty();
 }
 
 export async function publishTeacherAssignment(
@@ -873,6 +876,7 @@ export async function unpublishAdminAssignment(
   } catch (error) {
     rethrowPrismaError(error);
   }
+  await markLeaderboardDirty();
   return getAdminAssignmentDetail(id);
 }
 
@@ -927,6 +931,7 @@ async function archiveAssignmentCore(
   } catch (error) {
     rethrowPrismaError(error);
   }
+  await markLeaderboardDirty();
 }
 
 export async function archiveTeacherAssignment(
@@ -1170,6 +1175,7 @@ async function addQuestionCore(
   } catch (error) {
     rethrowPrismaError(error, "This problem is already part of the assignment.");
   }
+  await markLeaderboardDirty();
 }
 
 export async function addTeacherAssignmentQuestion(
@@ -1290,6 +1296,7 @@ async function updateQuestionCore(
   } catch (error) {
     rethrowPrismaError(error);
   }
+  await markLeaderboardDirty();
 }
 
 export async function updateTeacherAssignmentQuestion(
@@ -1492,6 +1499,7 @@ async function removeQuestionCore(
   } catch (error) {
     rethrowPrismaError(error);
   }
+  await markLeaderboardDirty();
 }
 
 export async function removeTeacherAssignmentQuestion(
