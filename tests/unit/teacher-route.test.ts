@@ -109,7 +109,7 @@ describe("teacher route wrappers", () => {
     expect(captured).toEqual({
       actorId: "11111111-1111-4111-8111-111111111111",
       actorRole: "TEACHER",
-      ipAddress: "203.0.113.7",
+      ipAddress: "10.0.0.1",
       userAgent: "Vitest/1.0",
       requestId: "teacher_req-12345",
     });

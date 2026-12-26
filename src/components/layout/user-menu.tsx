@@ -48,7 +48,6 @@ export function UserMenu({ user }: { user: UserMenuUser }) {
           type="button"
           variant="ghost"
           className="h-10 gap-2 px-2 sm:px-3"
-          aria-label="Open account menu"
         >
           <Avatar className="size-8">
             <AvatarFallback>{getInitials(user.name)}</AvatarFallback>
@@ -61,6 +60,7 @@ export function UserMenu({ user }: { user: UserMenuUser }) {
               {ROLE_LABELS[user.role]}
             </span>
           </span>
+          <span className="sr-only">{user.name} — open account menu</span>
           <ChevronDown className="hidden size-3.5 text-muted-foreground md:block" />
         </Button>
       </DropdownMenuTrigger>

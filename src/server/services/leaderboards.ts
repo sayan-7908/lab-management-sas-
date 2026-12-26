@@ -40,6 +40,36 @@ import { requireTeacherLabScope } from "@/server/services/teaching/shared";
 const DIRTY_KEY = "leaderboard:dirty:v1";
 const CACHE_TTL_SECONDS = 30;
 const DEFAULT_MAX_SNAPSHOT_AGE_MS = 30_000;
+
+// Coalesces concurrent stale-snapshot rebuilds for the same scope so parallel
+// dashboard requests do not each load every submission and grade row.
+const inFlightScopeRebuilds = new Map<string, Promise<void>>();
+
+async function rebuildScopeSnapshots(options: {
+  now: Date;
+  scope: LeaderboardScope;
+  scopeId: string;
+}): Promise<void> {
+  const key = `${options.scope}:${options.scopeId}`;
+  const existing = inFlightScopeRebuilds.get(key);
+  if (existing) {
+    await existing;
+    return;
+  }
+  const promise = rebuildLeaderboardSnapshots({
+    now: options.now,
+    scope: options.scope,
+    scopeId: options.scopeId,
+  })
+    .then(() => undefined)
+    .finally(() => {
+      if (inFlightScopeRebuilds.get(key) === promise) {
+        inFlightScopeRebuilds.delete(key);
+      }
+    });
+  inFlightScopeRebuilds.set(key, promise);
+  await promise;
+}
 const LEADERBOARD_ENTRY_LIMIT = 100;
 
 export interface LeaderboardConfiguration {
@@ -239,60 +269,97 @@ interface LeaderboardData {
 }
 
 async function loadLeaderboardData(): Promise<LeaderboardData> {
-  const [students, departments, labs, enrollments, submissions, grades] =
-    await Promise.all([
-      prisma.student.findMany({
-        where: { user: { deletedAt: null } },
-        orderBy: { studentId: "asc" },
-        select: {
-          id: true,
-          studentId: true,
-          rollNumber: true,
-          departmentId: true,
-          user: { select: { name: true } },
-          department: { select: { id: true, code: true, name: true } },
-        },
-      }),
-      prisma.department.findMany({
-        orderBy: { code: "asc" },
-        select: { id: true, code: true, name: true },
-      }),
-      prisma.lab.findMany({
-        orderBy: { code: "asc" },
-        select: { id: true, code: true, name: true },
-      }),
-      prisma.labEnrollment.findMany({
-        where: { status: "ACTIVE" },
-        select: { labId: true, studentId: true },
-      }),
-      prisma.submission.findMany({
-        where: { isRunOnly: false },
-        select: {
-          studentId: true,
-          problemId: true,
-          status: true,
-          submittedAt: true,
-          completedAt: true,
-          problem: { select: { difficulty: true } },
-        },
-      }),
-      prisma.assignmentGrade.findMany({
-        where: {
-          assignment: { status: { in: ["PUBLISHED", "ARCHIVED"] } },
-        },
-        select: {
-          studentId: true,
-          finalScore: true,
-          status: true,
-          assignment: {
-            select: {
-              dueAt: true,
-              questions: { select: { points: true } },
-            },
-          },
-        },
-      }),
-    ]);
+  // Large tables are fetched flat and joined to the small lookup tables in
+  // memory. Prisma's nested relation loader adds a second query with a huge
+  // `IN` list for to-many relations, which is seconds slower at 100k+ rows.
+  const [
+    students,
+    departments,
+    labs,
+    enrollments,
+    submissions,
+    problems,
+    grades,
+    assignments,
+  ] = await Promise.all([
+    prisma.student.findMany({
+      where: { user: { deletedAt: null } },
+      orderBy: { studentId: "asc" },
+      select: {
+        id: true,
+        studentId: true,
+        rollNumber: true,
+        departmentId: true,
+        user: { select: { name: true } },
+        department: { select: { id: true, code: true, name: true } },
+      },
+    }),
+    prisma.department.findMany({
+      orderBy: { code: "asc" },
+      select: { id: true, code: true, name: true },
+    }),
+    prisma.lab.findMany({
+      orderBy: { code: "asc" },
+      select: { id: true, code: true, name: true },
+    }),
+    prisma.labEnrollment.findMany({
+      where: { status: "ACTIVE" },
+      select: { labId: true, studentId: true },
+    }),
+    prisma.$queryRaw<
+      Array<{
+        studentId: string;
+        problemId: string;
+        status: string;
+        submittedAt: Date;
+        completedAt: Date | null;
+      }>
+    >`
+      SELECT "studentId", "problemId", status, "submittedAt", "completedAt"
+      FROM "Submission"
+      WHERE "isRunOnly" = false
+    `,
+    prisma.problem.findMany({
+      select: { id: true, difficulty: true },
+    }),
+    prisma.$queryRaw<
+      Array<{
+        assignmentId: string;
+        studentId: string;
+        finalScore: number;
+        status: LoadedGrade["status"];
+      }>
+    >`
+      SELECT g."assignmentId", g."studentId", g."finalScore", g.status
+      FROM "AssignmentGrade" g
+      JOIN "Assignment" a ON a.id = g."assignmentId"
+      WHERE a.status IN ('PUBLISHED', 'ARCHIVED')
+    `,
+    prisma.assignment.findMany({
+      where: { status: { in: ["PUBLISHED", "ARCHIVED"] } },
+      select: {
+        id: true,
+        dueAt: true,
+        questions: { select: { points: true } },
+      },
+    }),
+  ]);
+
+  const difficultyByProblemId = new Map(
+    problems.map((problem) => [problem.id, problem.difficulty]),
+  );
+  const assignmentById = new Map(
+    assignments.map((assignment) => [
+      assignment.id,
+      {
+        dueAt: assignment.dueAt,
+        totalMarks: assignment.questions.reduce(
+          (sum, question) => sum + question.points,
+          0,
+        ),
+      },
+    ]),
+  );
 
   const studentIds = new Set(students.map((student) => student.id));
   const labMemberships = new Map<string, Set<string>>();
@@ -307,10 +374,12 @@ async function loadLeaderboardData(): Promise<LeaderboardData> {
   const acceptedByStudent = new Map<string, Date[]>();
   for (const submission of submissions) {
     if (!studentIds.has(submission.studentId)) continue;
+    const difficulty = difficultyByProblemId.get(submission.problemId);
+    if (!difficulty) continue;
     const entry: LoadedSubmission = {
       studentId: submission.studentId,
       problemId: submission.problemId,
-      difficulty: submission.problem.difficulty,
+      difficulty,
       status: submission.status,
       submittedAt: submission.submittedAt,
       completedAt: submission.completedAt,
@@ -328,16 +397,14 @@ async function loadLeaderboardData(): Promise<LeaderboardData> {
   const gradesByStudent = new Map<string, LoadedGrade[]>();
   for (const grade of grades) {
     if (!studentIds.has(grade.studentId)) continue;
-    const totalMarks = grade.assignment.questions.reduce(
-      (sum, question) => sum + question.points,
-      0,
-    );
+    const assignment = assignmentById.get(grade.assignmentId);
+    if (!assignment) continue;
     const entry: LoadedGrade = {
       studentId: grade.studentId,
       finalScore: grade.finalScore,
       status: grade.status,
-      dueAt: grade.assignment.dueAt,
-      totalMarks,
+      dueAt: assignment.dueAt,
+      totalMarks: assignment.totalMarks,
     };
     const list = gradesByStudent.get(grade.studentId) ?? [];
     list.push(entry);
@@ -722,11 +789,10 @@ async function getSnapshotInternal(options: {
   let totalStudents = initial.totalStudents;
   let computedAt = latestComputedAt ?? now;
   if (stale) {
-    await rebuildLeaderboardSnapshots({
+    await rebuildScopeSnapshots({
       now,
       scope: options.scope,
       scopeId: options.scopeId,
-      period: options.period,
     });
     const refreshed = await querySnapshotRows(
       options.scope,

@@ -57,10 +57,20 @@ describe("request helpers", () => {
   });
 
   it("resolves client IP and user agent", () => {
+    // The last X-Forwarded-For entry is the address appended by the nearest
+    // trusted proxy; the first entry can be client-spoofed.
     expect(getClientIp({ "x-forwarded-for": "203.0.113.9, 10.0.0.1" })).toBe(
-      "203.0.113.9",
+      "10.0.0.1",
     );
-    expect(getClientIp({ "x-real-ip": "198.51.100.4" })).toBe("198.51.100.4");
+    expect(
+      getClientIp({
+        "x-real-ip": "198.51.100.4",
+        "x-forwarded-for": "203.0.113.9",
+      }),
+    ).toBe("198.51.100.4");
+    expect(getClientIp({ "x-forwarded-for": "spoofed, 198.51.100.9" })).toBe(
+      "198.51.100.9",
+    );
     expect(getClientIp(undefined)).toBe("unknown");
     expect(getUserAgent({ "user-agent": "  Vitest  " })).toBe("Vitest");
     expect(getUserAgent({ "user-agent": "x".repeat(600) })).toHaveLength(500);

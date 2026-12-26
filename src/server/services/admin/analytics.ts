@@ -1,15 +1,14 @@
 import type {
   EnrollmentStatus,
-  GradeStatus,
   Role,
   UserStatus,
 } from "@prisma/client";
-import { gradePercentage, roundPercent } from "@/lib/grading";
+import { roundPercent } from "@/lib/grading";
 import {
   addDaysToLocalDateKey,
-  isWithinPeriod,
   localDateKey,
   resolvePeriodWindow,
+  zonedDateTimeToUtc,
   type PeriodWindow,
 } from "@/lib/leaderboard";
 import { prisma } from "@/server/db/prisma";
@@ -171,40 +170,6 @@ function rate(part: number, total: number): number {
   return total > 0 ? roundPercent((part / total) * 100) : 0;
 }
 
-function isGradedRow(grade: {
-  status: GradeStatus;
-  autoScore: number;
-  finalScore: number;
-  questionGrades: Array<{ acceptedSubmissionId: string | null }>;
-}): boolean {
-  return (
-    grade.status !== "PENDING" ||
-    grade.autoScore > 0 ||
-    grade.finalScore > 0 ||
-    grade.questionGrades.some((entry) => entry.acceptedSubmissionId !== null)
-  );
-}
-
-function isCompletedRow(
-  grade:
-    | {
-        questionGrades: Array<{
-          assignmentQuestionId: string;
-          acceptedSubmissionId: string | null;
-        }>;
-      }
-    | undefined,
-  questionIds: string[],
-): boolean {
-  if (!grade || questionIds.length === 0) return false;
-  const credited = new Set(
-    grade.questionGrades
-      .filter((entry) => entry.acceptedSubmissionId !== null)
-      .map((entry) => entry.assignmentQuestionId),
-  );
-  return questionIds.every((questionId) => credited.has(questionId));
-}
-
 export async function getAdminAnalytics(): Promise<AdminAnalyticsData> {
   const now = new Date();
   const [
@@ -338,31 +303,16 @@ export async function getAdminAnalytics(): Promise<AdminAnalyticsData> {
     enrollmentByLab.set(group.labId, entry);
   }
 
+  // Large tables are aggregated in PostgreSQL instead of being streamed into
+  // Node. Prisma's nested relation loader also issues a second query with a
+  // huge `IN` list for to-many relations, which is seconds slower at 100k+ rows.
   const [
-    submissionRows,
     runOnlySubmissions,
     studentRows,
     activeEnrollmentRows,
     assignmentRows,
-    gradeRows,
     leaderboardConfig,
   ] = await Promise.all([
-    prisma.submission.findMany({
-      where: { isRunOnly: false },
-      select: {
-        id: true,
-        studentId: true,
-        status: true,
-        submittedAt: true,
-        labId: true,
-        assignmentQuestion: {
-          select: {
-            assignmentId: true,
-            assignment: { select: { labId: true } },
-          },
-        },
-      },
-    }),
     prisma.submission.count({ where: { isRunOnly: true } }),
     prisma.student.findMany({
       where: { user: { deletedAt: null } },
@@ -384,57 +334,9 @@ export async function getAdminAnalytics(): Promise<AdminAnalyticsData> {
         questions: { select: { id: true, points: true } },
       },
     }),
-    prisma.assignmentGrade.findMany({
-      where: { assignment: { status: { in: ["PUBLISHED", "ARCHIVED"] } } },
-      select: {
-        assignmentId: true,
-        studentId: true,
-        status: true,
-        autoScore: true,
-        finalScore: true,
-        questionGrades: {
-          select: {
-            assignmentQuestionId: true,
-            acceptedSubmissionId: true,
-          },
-        },
-      },
-    }),
     getLeaderboardConfiguration(),
   ]);
 
-  const acceptedSubmissions = submissionRows.filter(
-    (submission) => submission.status === "ACCEPTED",
-  );
-  const lastSubmittedAt = submissionRows.reduce<Date | null>(
-    (latest, submission) =>
-      !latest || submission.submittedAt > latest
-        ? submission.submittedAt
-        : latest,
-    null,
-  );
-  const pendingSubmissions = submissionRows.filter(
-    (submission) =>
-      submission.status === "PENDING" || submission.status === "RUNNING",
-  ).length;
-
-  const summarizeWindow = (window: PeriodWindow): AdminActivityWindow => {
-    const inWindow = submissionRows.filter((submission) =>
-      isWithinPeriod(submission.submittedAt, window),
-    );
-    const accepted = inWindow.filter(
-      (submission) => submission.status === "ACCEPTED",
-    ).length;
-    return {
-      periodKey: window.periodKey,
-      start: window.start ?? now,
-      end: window.end ?? now,
-      submissions: inWindow.length,
-      accepted,
-      activeStudents: new Set(inWindow.map((entry) => entry.studentId)).size,
-      acceptanceRate: rate(accepted, inWindow.length),
-    };
-  };
   const weeklyWindow = resolvePeriodWindow(
     "WEEKLY",
     now,
@@ -445,42 +347,326 @@ export async function getAdminAnalytics(): Promise<AdminAnalyticsData> {
     now,
     leaderboardConfig.timeZone,
   );
-  const weeklyActivity = summarizeWindow(weeklyWindow);
-  const monthlyActivity = summarizeWindow(monthlyWindow);
+  const weeklyStart = weeklyWindow.start ?? new Date(0);
+  const weeklyEnd = weeklyWindow.end ?? new Date(8.64e15);
+  const monthlyStart = monthlyWindow.start ?? new Date(0);
+  const monthlyEnd = monthlyWindow.end ?? new Date(8.64e15);
 
   const todayKey = localDateKey(now, leaderboardConfig.timeZone);
   const trendKeys = Array.from({ length: 30 }, (_, index) =>
     addDaysToLocalDateKey(todayKey, index - 29),
   );
-  const trendBuckets = new Map(
-    trendKeys.map((date) => [date, { submissions: 0, accepted: 0 }]),
+  const [trendStartYear, trendStartMonth, trendStartDay] = trendKeys[0]!
+    .split("-")
+    .map(Number);
+  const trendStart = zonedDateTimeToUtc(
+    trendStartYear!,
+    trendStartMonth!,
+    trendStartDay!,
+    0,
+    0,
+    0,
+    0,
+    leaderboardConfig.timeZone,
   );
-  for (const submission of submissionRows) {
-    const key = localDateKey(
-      submission.submittedAt,
-      leaderboardConfig.timeZone,
-    );
-    const bucket = trendBuckets.get(key);
-    if (!bucket) continue;
-    bucket.submissions += 1;
-    if (submission.status === "ACCEPTED") bucket.accepted += 1;
-  }
+  const [todayYear, todayMonth, todayDay] = todayKey.split("-").map(Number);
+  const nextDay = new Date(
+    Date.UTC(todayYear!, todayMonth! - 1, todayDay! + 1),
+  );
+  const trendEnd = zonedDateTimeToUtc(
+    nextDay.getUTCFullYear(),
+    nextDay.getUTCMonth() + 1,
+    nextDay.getUTCDate(),
+    0,
+    0,
+    0,
+    0,
+    leaderboardConfig.timeZone,
+  );
+
+  const [
+    submissionSummaryRows,
+    trendRows,
+    labSubmissionRows,
+    departmentSubmissionRows,
+    completedGradeRows,
+    labGradeStatsRows,
+    departmentGradeStatsRows,
+  ] = await Promise.all([
+    prisma.$queryRaw<
+      Array<{
+        total: number;
+        accepted: number;
+        pending: number;
+        lastSubmittedAt: Date | null;
+        weeklySubmissions: number;
+        weeklyAccepted: number;
+        weeklyActiveStudents: number;
+        monthlySubmissions: number;
+        monthlyAccepted: number;
+        monthlyActiveStudents: number;
+      }>
+    >`
+      SELECT
+        count(*)::int AS "total",
+        count(*) FILTER (WHERE status = 'ACCEPTED')::int AS "accepted",
+        count(*) FILTER (WHERE status IN ('PENDING', 'RUNNING'))::int AS "pending",
+        max("submittedAt") AS "lastSubmittedAt",
+        count(*) FILTER (
+          WHERE "submittedAt" >= ${weeklyStart} AND "submittedAt" < ${weeklyEnd}
+        )::int AS "weeklySubmissions",
+        count(*) FILTER (
+          WHERE "submittedAt" >= ${weeklyStart} AND "submittedAt" < ${weeklyEnd}
+            AND status = 'ACCEPTED'
+        )::int AS "weeklyAccepted",
+        count(DISTINCT "studentId") FILTER (
+          WHERE "submittedAt" >= ${weeklyStart} AND "submittedAt" < ${weeklyEnd}
+        )::int AS "weeklyActiveStudents",
+        count(*) FILTER (
+          WHERE "submittedAt" >= ${monthlyStart} AND "submittedAt" < ${monthlyEnd}
+        )::int AS "monthlySubmissions",
+        count(*) FILTER (
+          WHERE "submittedAt" >= ${monthlyStart} AND "submittedAt" < ${monthlyEnd}
+            AND status = 'ACCEPTED'
+        )::int AS "monthlyAccepted",
+        count(DISTINCT "studentId") FILTER (
+          WHERE "submittedAt" >= ${monthlyStart} AND "submittedAt" < ${monthlyEnd}
+        )::int AS "monthlyActiveStudents"
+      FROM "Submission"
+      WHERE "isRunOnly" = false
+    `,
+    prisma.$queryRaw<
+      Array<{ date: string; submissions: number; accepted: number }>
+    >`
+      SELECT
+        to_char(
+          ("submittedAt" AT TIME ZONE 'UTC') AT TIME ZONE ${leaderboardConfig.timeZone},
+          'YYYY-MM-DD'
+        ) AS "date",
+        count(*)::int AS "submissions",
+        count(*) FILTER (WHERE status = 'ACCEPTED')::int AS "accepted"
+      FROM "Submission"
+      WHERE "isRunOnly" = false
+        AND "submittedAt" >= ${trendStart}
+        AND "submittedAt" < ${trendEnd}
+      GROUP BY 1
+    `,
+    prisma.$queryRaw<
+      Array<{ labId: string | null; submissions: number; accepted: number }>
+    >`
+      SELECT
+        COALESCE(a."labId", s."labId") AS "labId",
+        count(*)::int AS "submissions",
+        count(*) FILTER (WHERE s.status = 'ACCEPTED')::int AS "accepted"
+      FROM "Submission" s
+      LEFT JOIN "AssignmentQuestion" aq ON aq.id = s."assignmentQuestionId"
+      LEFT JOIN "Assignment" a ON a.id = aq."assignmentId"
+      WHERE s."isRunOnly" = false
+      GROUP BY 1
+    `,
+    prisma.$queryRaw<
+      Array<{ departmentId: string; submissions: number; accepted: number }>
+    >`
+      SELECT
+        st."departmentId" AS "departmentId",
+        count(*)::int AS "submissions",
+        count(*) FILTER (WHERE s.status = 'ACCEPTED')::int AS "accepted"
+      FROM "Submission" s
+      JOIN "Student" st ON st.id = s."studentId"
+      JOIN "User" u ON u.id = st."userId"
+      WHERE s."isRunOnly" = false AND u."deletedAt" IS NULL
+      GROUP BY 1
+    `,
+    prisma.$queryRaw<Array<{ assignmentId: string; studentId: string }>>`
+      SELECT g."assignmentId", g."studentId"
+      FROM "AssignmentGrade" g
+      JOIN "Assignment" a ON a.id = g."assignmentId"
+      JOIN (
+        SELECT q."assignmentId", count(*)::int AS question_count
+        FROM "AssignmentQuestion" q
+        GROUP BY q."assignmentId"
+      ) qc ON qc."assignmentId" = g."assignmentId"
+      JOIN (
+        SELECT qg."assignmentGradeId", count(*)::int AS credited_count
+        FROM "QuestionGrade" qg
+        JOIN "AssignmentQuestion" q ON q.id = qg."assignmentQuestionId"
+        WHERE qg."acceptedSubmissionId" IS NOT NULL
+        GROUP BY qg."assignmentGradeId"
+      ) credited
+        ON credited."assignmentGradeId" = g.id
+       AND credited.credited_count = qc.question_count
+      WHERE a.status IN ('PUBLISHED', 'ARCHIVED')
+    `,
+    prisma.$queryRaw<
+      Array<{
+        labId: string | null;
+        gradedCount: number;
+        averagePercentage: number | null;
+      }>
+    >`
+      WITH totals AS (
+        SELECT q."assignmentId", SUM(q.points)::float8 AS total_marks
+        FROM "AssignmentQuestion" q
+        GROUP BY q."assignmentId"
+      ),
+      graded AS (
+        SELECT g."assignmentId",
+               ROUND((g."finalScore"::float8 / totals.total_marks) * 1000) / 10 AS pct
+        FROM "AssignmentGrade" g
+        JOIN "Assignment" a ON a.id = g."assignmentId"
+        JOIN totals ON totals."assignmentId" = g."assignmentId"
+        WHERE a.status IN ('PUBLISHED', 'ARCHIVED')
+          AND totals.total_marks > 0
+          AND (
+            g.status <> 'PENDING'
+            OR g."autoScore" > 0
+            OR g."finalScore" > 0
+            OR EXISTS (
+              SELECT 1 FROM "QuestionGrade" qg
+              WHERE qg."assignmentGradeId" = g.id
+                AND qg."acceptedSubmissionId" IS NOT NULL
+            )
+          )
+      )
+      SELECT a."labId" AS "labId",
+             count(*)::int AS "gradedCount",
+             ROUND(AVG(graded.pct) * 10) / 10 AS "averagePercentage"
+      FROM graded
+      JOIN "Assignment" a ON a.id = graded."assignmentId"
+      GROUP BY a."labId"
+    `,
+    prisma.$queryRaw<
+      Array<{
+        departmentId: string;
+        gradedCount: number;
+        averagePercentage: number | null;
+      }>
+    >`
+      WITH totals AS (
+        SELECT q."assignmentId", SUM(q.points)::float8 AS total_marks
+        FROM "AssignmentQuestion" q
+        GROUP BY q."assignmentId"
+      ),
+      graded AS (
+        SELECT g."studentId",
+               ROUND((g."finalScore"::float8 / totals.total_marks) * 1000) / 10 AS pct
+        FROM "AssignmentGrade" g
+        JOIN "Assignment" a ON a.id = g."assignmentId"
+        JOIN "Student" st ON st.id = g."studentId"
+        JOIN "User" u ON u.id = st."userId"
+        JOIN totals ON totals."assignmentId" = g."assignmentId"
+        WHERE a.status IN ('PUBLISHED', 'ARCHIVED')
+          AND u."deletedAt" IS NULL
+          AND totals.total_marks > 0
+          AND (
+            g.status <> 'PENDING'
+            OR g."autoScore" > 0
+            OR g."finalScore" > 0
+            OR EXISTS (
+              SELECT 1 FROM "QuestionGrade" qg
+              WHERE qg."assignmentGradeId" = g.id
+                AND qg."acceptedSubmissionId" IS NOT NULL
+            )
+          )
+      )
+      SELECT st."departmentId" AS "departmentId",
+             count(*)::int AS "gradedCount",
+             ROUND(AVG(graded.pct) * 10) / 10 AS "averagePercentage"
+      FROM graded
+      JOIN "Student" st ON st.id = graded."studentId"
+      GROUP BY st."departmentId"
+    `,
+  ]);
+
+  const submissionSummary = submissionSummaryRows[0] ?? {
+    total: 0,
+    accepted: 0,
+    pending: 0,
+    lastSubmittedAt: null,
+    weeklySubmissions: 0,
+    weeklyAccepted: 0,
+    weeklyActiveStudents: 0,
+    monthlySubmissions: 0,
+    monthlyAccepted: 0,
+    monthlyActiveStudents: 0,
+  };
+  const lastSubmittedAt = submissionSummary.lastSubmittedAt;
+
+  const summarizeWindow = (
+    window: PeriodWindow,
+    submissions: number,
+    accepted: number,
+    activeStudents: number,
+  ): AdminActivityWindow => ({
+    periodKey: window.periodKey,
+    start: window.start ?? now,
+    end: window.end ?? now,
+    submissions,
+    accepted,
+    activeStudents,
+    acceptanceRate: rate(accepted, submissions),
+  });
+  const weeklyActivity = summarizeWindow(
+    weeklyWindow,
+    submissionSummary.weeklySubmissions,
+    submissionSummary.weeklyAccepted,
+    submissionSummary.weeklyActiveStudents,
+  );
+  const monthlyActivity = summarizeWindow(
+    monthlyWindow,
+    submissionSummary.monthlySubmissions,
+    submissionSummary.monthlyAccepted,
+    submissionSummary.monthlyActiveStudents,
+  );
+
+  const trendBuckets = new Map(
+    trendRows.map((row) => [
+      row.date,
+      { submissions: row.submissions, accepted: row.accepted },
+    ]),
+  );
   const submissionTrends = trendKeys.map((date) => ({
     date,
     ...(trendBuckets.get(date) ?? { submissions: 0, accepted: 0 }),
   }));
 
-  const assignmentById = new Map(
-    assignmentRows.map((assignment) => [assignment.id, assignment]),
+  const labSubmissionStats = new Map(
+    labSubmissionRows
+      .filter((row): row is typeof row & { labId: string } => row.labId !== null)
+      .map((row) => [
+        row.labId,
+        { submissions: row.submissions, accepted: row.accepted },
+      ]),
   );
-  const assignmentTotalMarks = new Map(
-    assignmentRows.map((assignment) => [
-      assignment.id,
-      assignment.questions.reduce((sum, question) => sum + question.points, 0),
+  const departmentSubmissionStats = new Map(
+    departmentSubmissionRows.map((row) => [
+      row.departmentId,
+      { submissions: row.submissions, accepted: row.accepted },
     ]),
   );
-  const gradeByKey = new Map(
-    gradeRows.map((grade) => [`${grade.assignmentId}:${grade.studentId}`, grade]),
+
+  const completedGradeKeys = new Set(
+    completedGradeRows.map((row) => `${row.assignmentId}:${row.studentId}`),
+  );
+  const labGradeStats = new Map(
+    labGradeStatsRows
+      .filter((row): row is typeof row & { labId: string } => row.labId !== null)
+      .map((row) => [
+        row.labId,
+        {
+          gradedCount: row.gradedCount,
+          averagePercentage: row.averagePercentage,
+        },
+      ]),
+  );
+  const departmentGradeStats = new Map(
+    departmentGradeStatsRows.map((row) => [
+      row.departmentId,
+      {
+        gradedCount: row.gradedCount,
+        averagePercentage: row.averagePercentage,
+      },
+    ]),
   );
   const assignmentsByLab = new Map<
     string,
@@ -513,24 +699,6 @@ export async function getAdminAnalytics(): Promise<AdminAnalyticsData> {
     enrollmentsByStudent.set(enrollment.studentId, list);
   }
 
-  const gradeStats = (
-    predicate: (grade: (typeof gradeRows)[number]) => boolean,
-  ): { gradedCount: number; averagePercentage: number | null } => {
-    let count = 0;
-    let percentageSum = 0;
-    for (const grade of gradeRows) {
-      if (!predicate(grade) || !isGradedRow(grade)) continue;
-      const total = assignmentTotalMarks.get(grade.assignmentId) ?? 0;
-      if (total <= 0) continue;
-      percentageSum += gradePercentage(grade.finalScore, total);
-      count += 1;
-    }
-    return {
-      gradedCount: count,
-      averagePercentage: count > 0 ? roundPercent(percentageSum / count) : null,
-    };
-  };
-
   const labPerformance: AdminAnalyticsData["labPerformance"] = labRows.map(
     (lab) => {
       const labAssignments = assignmentsByLab.get(lab.id) ?? [];
@@ -560,30 +728,21 @@ export async function getAdminAnalytics(): Promise<AdminAnalyticsData> {
           if (assignedPairKeys.has(key)) continue;
           assignedPairKeys.add(key);
           assignedPairs += 1;
-          if (
-            isCompletedRow(
-              gradeByKey.get(key),
-              questionIds,
-            )
-          ) {
+          if (completedGradeKeys.has(key)) {
             completedPairs += 1;
           }
         }
       }
-      const labSubmissions = submissionRows.filter((submission) => {
-        const effectiveLabId =
-          submission.assignmentQuestion?.assignment.labId ??
-          submission.labId ??
-          null;
-        return effectiveLabId === lab.id;
-      });
-      const labAccepted = labSubmissions.filter(
-        (submission) => submission.status === "ACCEPTED",
-      ).length;
-      const marks = gradeStats((grade) => {
-        const assignment = assignmentById.get(grade.assignmentId);
-        return assignment?.labId === lab.id;
-      });
+      const labSubmissionStatsEntry = labSubmissionStats.get(lab.id) ?? {
+        submissions: 0,
+        accepted: 0,
+      };
+      const labSubmissions = labSubmissionStatsEntry.submissions;
+      const labAccepted = labSubmissionStatsEntry.accepted;
+      const marks = labGradeStats.get(lab.id) ?? {
+        gradedCount: 0,
+        averagePercentage: null,
+      };
       const assignment = lab.teacherAssignments[0];
       const counts = enrollmentByLab.get(lab.id) ?? { active: 0, total: 0 };
       return {
@@ -604,9 +763,9 @@ export async function getAdminAnalytics(): Promise<AdminAnalyticsData> {
         publishedAssignments: labAssignments.filter(
           (entry) => entry.status === "PUBLISHED",
         ).length,
-        submissions: labSubmissions.length,
+        submissions: labSubmissions,
         acceptedSubmissions: labAccepted,
-        acceptanceRate: rate(labAccepted, labSubmissions.length),
+        acceptanceRate: rate(labAccepted, labSubmissions),
         assignedPairs,
         completedPairs,
         completionRate: rate(completedPairs, assignedPairs),
@@ -622,12 +781,13 @@ export async function getAdminAnalytics(): Promise<AdminAnalyticsData> {
           .filter((student) => student.departmentId === department.id)
           .map((student) => student.id),
       );
-      const departmentSubmissions = submissionRows.filter((submission) =>
-        departmentStudentIds.has(submission.studentId),
-      );
-      const departmentAccepted = departmentSubmissions.filter(
-        (submission) => submission.status === "ACCEPTED",
-      ).length;
+      const departmentSubmissionStatsEntry =
+        departmentSubmissionStats.get(department.id) ?? {
+          submissions: 0,
+          accepted: 0,
+        };
+      const departmentSubmissions = departmentSubmissionStatsEntry.submissions;
+      const departmentAccepted = departmentSubmissionStatsEntry.accepted;
       let activeEnrollments = 0;
       let assignedPairs = 0;
       let completedPairs = 0;
@@ -656,27 +816,25 @@ export async function getAdminAnalytics(): Promise<AdminAnalyticsData> {
             if (assignedPairKeys.has(key)) continue;
             assignedPairKeys.add(key);
             assignedPairs += 1;
-            if (isCompletedRow(gradeByKey.get(key), questionIds)) {
+            if (completedGradeKeys.has(key)) {
               completedPairs += 1;
             }
           }
         }
       }
-      const marks = gradeStats((grade) =>
-        departmentStudentIds.has(grade.studentId),
-      );
+      const marks = departmentGradeStats.get(department.id) ?? {
+        gradedCount: 0,
+        averagePercentage: null,
+      };
       return {
         id: department.id,
         code: department.code,
         name: department.name,
         students: departmentStudentIds.size,
         activeEnrollments,
-        submissions: departmentSubmissions.length,
+        submissions: departmentSubmissions,
         acceptedSubmissions: departmentAccepted,
-        acceptanceRate: rate(
-          departmentAccepted,
-          departmentSubmissions.length,
-        ),
+        acceptanceRate: rate(departmentAccepted, departmentSubmissions),
         assignedPairs,
         completedPairs,
         completionRate: rate(completedPairs, assignedPairs),
@@ -765,11 +923,14 @@ export async function getAdminAnalytics(): Promise<AdminAnalyticsData> {
     }),
     submissions: {
       available: true,
-      total: submissionRows.length,
-      accepted: acceptedSubmissions.length,
-      pending: pendingSubmissions,
+      total: submissionSummary.total,
+      accepted: submissionSummary.accepted,
+      pending: submissionSummary.pending,
       runOnly: runOnlySubmissions,
-      acceptanceRate: rate(acceptedSubmissions.length, submissionRows.length),
+      acceptanceRate: rate(
+        submissionSummary.accepted,
+        submissionSummary.total,
+      ),
       lastSubmittedAt,
     },
     activity: {

@@ -1,0 +1,55 @@
+# Production TLS overlay for College Code Hub.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# Requires Docker Compose v2.24.4+ for the `!override` tag that removes the
+# base stack's loopback web port so only Caddy publishes host ports (80/443).
+#
+# Required .env values (in addition to the base stack secrets):
+#   APP_DOMAIN=code.example.edu          # public DNS name for automatic TLS
+#   NEXTAUTH_URL=https://code.example.edu
+#   POSTGRES_PASSWORD=<strong URL-safe password, at least 12 characters>
+#   NEXTAUTH_SECRET=<at least 32 random characters>
+#   JUDGE0_AUTH_TOKEN=<strong random token>
+#   JUDGE0_POSTGRES_PASSWORD / JUDGE0_REDIS_PASSWORD
+#
+# Do NOT set ALLOW_INSECURE_LOCAL_HTTP in production; the overlay forces it to
+# false and the app rejects non-HTTPS NEXTAUTH_URL values.
+
+name: college-code-hub
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    networks: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?Set APP_DOMAIN in .env (public DNS name for TLS)}
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+
+  web:
+    # Only the reverse proxy is reachable from outside the host.
+    ports: !override []
+    environment:
+      NEXTAUTH_URL: ${NEXTAUTH_URL:?Set NEXTAUTH_URL to the https:// origin served by Caddy}
+      ALLOW_INSECURE_LOCAL_HTTP: "false"
+
+  worker:
+    environment:
+      NEXTAUTH_URL: ${NEXTAUTH_URL:?Set NEXTAUTH_URL to the https:// origin served by Caddy}
+      ALLOW_INSECURE_LOCAL_HTTP: "false"
+
+volumes:
+  caddy_data:
+  caddy_config:

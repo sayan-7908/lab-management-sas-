@@ -1,0 +1,30 @@
+# Production reverse proxy for College Code Hub (TLS termination).
+#
+# Caddy obtains and renews certificates automatically for APP_DOMAIN, so ports
+# 80 and 443 must be reachable from the internet. For private/internal
+# deployments, add `tls internal` (self-signed) or `tls /path/cert.pem
+# /path/key.pem` inside the site block.
+#
+# The app derives secure cookies and HSTS from the HTTPS origin, and
+# getClientIp() trusts X-Real-IP first. header_up overwrites any client-supplied
+# forwarding headers with the real peer address so rate-limit keys cannot be
+# spoofed through the proxy.
+
+{$APP_DOMAIN} {
+	encode zstd gzip
+
+	reverse_proxy web:3000 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

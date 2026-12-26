@@ -71,12 +71,12 @@ export default async function SearchPage({
 
       <div className="mt-4">
         {tooShort && (
-          <p className="text-sm text-warning-foreground">
+          <p className="text-sm text-warning">
             Enter at least 2 characters to search.
           </p>
         )}
         {tooLong && (
-          <p className="text-sm text-destructive">
+          <p className="text-sm text-destructive-strong">
             Search must be 100 characters or fewer.
           </p>
         )}

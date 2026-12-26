@@ -8,6 +8,19 @@ import { logger as appLogger } from "@/server/observability/logger";
 import { getClientIp, getUserAgent } from "@/server/api/request";
 
 /**
+ * Secure cookies are enforced whenever the public application URL is HTTPS.
+ * Production environment validation rejects non-HTTPS NEXTAUTH_URL values
+ * (except an explicit loopback-only local verification flag).
+ */
+export function usesSecureCookies(nextAuthUrl: string): boolean {
+  try {
+    return new URL(nextAuthUrl).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Builds the Auth.js configuration. Kept as a function so environment
  * validation happens lazily at request time instead of during build/module
  * import.
@@ -17,7 +30,7 @@ export function getAuthOptions(): NextAuthOptions {
 
   return {
     secret: env.NEXTAUTH_SECRET,
-    useSecureCookies: env.NEXTAUTH_URL.startsWith("https://"),
+    useSecureCookies: usesSecureCookies(env.NEXTAUTH_URL),
     session: {
       strategy: "jwt",
       maxAge: env.SESSION_MAX_AGE_SECONDS,

@@ -729,11 +729,16 @@ Implemented in the Phase 6 migration (`20261223120000_phase6_leaderboards_notifi
 - Foreign keys: `Leaderboard.studentId` and `Notification.userId` use `Restrict`; `Notification.announcementId` uses `SetNull`.
 - Service/worker rules: leaderboard snapshots are rebuildable and atomically replaced per scope/period; weekly/monthly windows use ISO-week and calendar-month boundaries in the configured college timezone; run-only submissions are excluded; notification fan-out and 24h/1h deadline reminders rely on unique dedupe keys and skipDuplicates; report generation never selects hidden tests.
 
-Remaining approved design (later phases):
+Implemented in the Phase 7 migration (`20261225120000_phase7_submission_timeline_index`):
+
+- `Submission_submittedAt_id_idx` on `Submission(submittedAt, id)` is the only index added in Phase 7. It was justified by measured `EXPLAIN (ANALYZE, BUFFERS)` plans on a synthetic 2,500-student / 200-problem / 120,000-submission dataset: the teacher lab-scoped submission page query (ordered by `submittedAt DESC, id DESC` across the submission-lab/assignment-lab OR filter) changed from a sequential scan + sort (`14.511 ms` in the baseline review; `55.28 ms` in the initial capture noted in the migration) to an index-backed limit (`0.329 ms` in the final review; `0.62 ms` initial capture). Full-scan counts and leaderboard rebuild aggregates were intentionally left unindexed. See [`performance.md`](performance.md) for the full plan review.
+- Phase 7 otherwise adds no domain models or seed data; hardening, security, accessibility, performance, and deployment concerns are documented in [`security.md`](security.md), [`accessibility.md`](accessibility.md), [`performance.md`](performance.md), and [`production-operations.md`](production-operations.md).
+
+Cross-cutting design rules (implemented through Phase 7):
 
 - All foreign keys use `Restrict` by default where historical academic data must survive. Cascades are limited to genuinely owned transient data such as submission results and question grades inside an assignment grade.
 - Soft deletion applies to users, labs, and content where audit/history must remain intact.
-- Phase 7 covers hardening, performance/index review, accessibility, and deployment verification rather than new core domain models.
+- No speculative indexes are added; index changes require measured query plans and a committed Prisma migration.
 
 ## 6. Data Lifecycle
 
@@ -750,10 +755,12 @@ Remaining approved design (later phases):
 - **Leaderboard snapshots and caching:** snapshots are rebuilt on demand when missing/stale, after admin weight updates or manual rebuilds, and periodically by the worker (`LEADERBOARD_REBUILD_INTERVAL_MS`). Relevant mutations (submissions/verdicts, grading, people/labs/assignments) mark leaderboard cache state dirty and invalidate cached views best-effort; stale/missing snapshots are recalculated from PostgreSQL source rows. Admin weight updates validate partial/full weight payloads, persist merged weights in `SystemSetting` key `leaderboard.weights`, clear cache/dirty state as needed, and audit `LEADERBOARD_WEIGHTS_UPDATED`; manual rebuilds audit `LEADERBOARDS_REBUILT`.
 - **Notifications:** per-user notifications are inserted idempotently through unique `dedupeKey` values (`skipDuplicates`). Announcement creation/update fans out notifications inside the same transaction to active targeted users (dedupe key per announcement+user), and the worker's scheduled job fans out due announcements and creates 24-hour and 1-hour deadline reminders for active enrolled targeted students who have not completed every assignment question (dedupe key per kind+assignment+user). Reading a notification sets `readAt`; read-all sets `readAt` for all unread rows of that user and returns the updated count/unread count. Run-only submissions never affect completion/reminders.
 - **Search and report exports:** search reads are role-scoped in the service layer (super admin global; teacher active lab students/assignments/problems; student targeted published assignments/problems/enrolled labs; live announcements) and never select hidden tests or out-of-scope rows. Reports read existing aggregate/leaderboard services and never include hidden test content; CSV output uses UTF-8 BOM and formula-injection neutralization, and PDF output uses the dependency-free Helvetica generator. Every report download writes an audit log entry.
+- **Backups and restore:** daily PostgreSQL backups are created by `scripts/backup-postgres.sh` as compressed custom-format `pg_dump` archives (`--no-owner --no-privileges`) validated with `pg_restore --list`, accompanied by SHA-256 checksums, with restrictive file permissions and a default 14-day retention window that always keeps the newest archive. `scripts/restore-postgres.sh` verifies the checksum and archive, restores into a fresh target database (or `--clean` after writers are stopped and a safety backup is taken), and prints verification row counts. A local PostgreSQL 18 restore drill on 2026-12-25 matched source counts (`migrations=7 users=3 departments=2 labs=2 problems=2 assignments=1 submissions=0`), preserved `Submission_submittedAt_id_idx`, passed a `--clean` restore, and reported Prisma schema up to date. Procedures and retention policy are in [`production-operations.md`](production-operations.md). A Docker/Compose-mode drill on Docker Desktop/WSL2 (2026-12-26) against Compose `postgres` also passed: backup `college_code_hub_20261226T052610Z.dump` (116,039 bytes) with `OK` SHA-256, fresh restore counts `migrations=7 users=3 departments=2 labs=2 problems=2 assignments=1 submissions=0`, `Submission_submittedAt_id_idx` present, 2 hidden test rows preserved, `--clean` restore and retention pruning passed, and `prisma migrate status` reported the schema up to date. Docker mode validates archives via container `pg_restore --list`. Repeat on the native Linux production host before sign-off.
+- **Performance data access:** admin analytics aggregate large submission/grade datasets with parameterized SQL in PostgreSQL, and leaderboard rebuilds load large tables with flat raw SQL joined to small lookup tables in memory, with single-flight per-scope rebuild coalescing and cached timezone formatting. PostgreSQL remains the source of truth; Redis caches/dirty markers are invalidated best-effort and stale snapshots are recalculated from PostgreSQL. Measured plans, load results, and the single justified index are in [`performance.md`](performance.md).
 
 ## 7. Seed Strategy
 
-### Implemented seed (Phases 1–6)
+### Implemented seed (Phases 1–6; unchanged in Phase 7)
 
 `prisma/seed.ts` is idempotent, environment-driven, prints no passwords, and refuses to run when `NODE_ENV=production` unless `ALLOW_PRODUCTION_SEED=true`. It creates or updates:
 
@@ -765,7 +772,7 @@ Remaining approved design (later phases):
 - Phase 3/4 coding content: published problem `Sum of Digits` (Python, C, C++, Java, and JavaScript starter templates plus visible and hidden tests), draft problem `Reverse a String`, and published whole-lab assignment `Loops and Number Basics` due 2027-01-15.
 - Minimal college system settings (`college.name`, `college.timezone`, `college.academicSession`).
 
-No fake submissions, `StudentProgress`, `AssignmentGrade`, `QuestionGrade`, `MarksAdjustment`, `Notification`, or `Leaderboard` rows are seeded, and no `leaderboard.weights` setting is seeded; those are created only by real runs/submissions through the worker, authorized grading actions, announcement/reminder jobs, leaderboard calculation/rebuilds, and admin weight updates. Existing account passwords are preserved when the seed is re-run.
+No fake submissions, `StudentProgress`, `AssignmentGrade`, `QuestionGrade`, `MarksAdjustment`, `Notification`, or `Leaderboard` rows are seeded, and no `leaderboard.weights` setting is seeded; those are created only by real runs/submissions through the worker, authorized grading actions, announcement/reminder jobs, leaderboard calculation/rebuilds, and admin weight updates. Existing account passwords are preserved when the seed is re-run. Phase 7 adds no new seed data or accounts; synthetic performance datasets are created only by the performance scripts in a dedicated test/perf database and are not part of the development seed.
 
 ### Later phases
 

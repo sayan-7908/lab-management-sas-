@@ -1,6 +1,8 @@
-# Docker Deployment and Verification Guide (Phase 4)
+# Docker Deployment and Verification Guide
 
-> **Status: partially executed on Windows 11 + WSL2 Docker Desktop (updated 2026-12-22).**
+> **Phase 7 update (2026-12-26):** the Compose stack was hardened for production readiness (loopback-only `web` port, required `POSTGRES_PASSWORD`, worker loopback health check, `judge0-server` TCP health check, `docker-compose.prod.yml` + `docker/Caddyfile` TLS reverse proxy). Sections 1–10 below describe the current topology. **No native Linux Docker Engine host was available**, so runtime verification was executed on Windows 11 + Docker Desktop **Linux containers/WSL2** (Docker 29.10.2, Compose v5.8.1, kernel `6.18.58.1-microsoft-standard-WSL2`) and is **not native-Linux evidence**. On that host: fresh `web`/`migrate`/`worker` images built; base stack started with all healthchecks passing (`migrate` exited `0`); production TLS overlay served HTTPS on `localhost` via Caddy with HTTP→HTTPS 308, HSTS, nonce CSP, `__Host-`/`__Secure-` secure cookies, `web`/Judge0 unpublished, and spoofed forwarding headers overwritten; network/privilege isolation and Judge0 auth/config/Redis-auth checks passed; Docker-mode smoke passed 43 checks; Docker-mode backup/restore drill passed; Judge0 startup secret dumping was fixed with read-only patched scripts; and `JUDGE0_AUTH_TOKEN` was added to `web` after the initial runtime check caught production env validation/health failure. Real Judge0 CE `isolate` execution remains **BLOCKED** on WSL2: direct authenticated submissions for Python, C, C++, Java, and JavaScript all returned HTTP 201 then status `13 Internal Error` with missing `/box/<source>`, worker logs showed cgroup v1 memory creation failure on the cgroup-v2-only WSL2 kernel, and `/workers` reported `available: 0` while Resque workers consumed jobs. Public-DNS/ACME TLS issuance, native Linux Docker Engine deployment, and real Judge0 CE five-language/sandbox/resource-limit/worker-recovery checks remain **NOT RUN / BLOCKED**. Phase 7 is **not complete**; see the Phase 7 snapshot below and section 12. Operations documentation is in [`production-operations.md`](production-operations.md).
+
+> **Historical status (Phase 4 record, 2026-12-22): partially executed on Windows 11 + WSL2 Docker Desktop.**
 > The application images were built and the application tier (PostgreSQL,
 > Redis, migrations, seed data, web, worker) was verified. Judge0 CE 1.13.1
 > server and worker were started for API and Isolate checks:
@@ -15,7 +17,8 @@
 > start Phase 5.
 
 This guide is the repeatable deployment and verification runbook for the full
-Phase 4 stack. It covers:
+stack (originally written for Phase 4 and updated for the Phase 7 hardened
+topology). It covers:
 
 1. Environment preparation and secret generation.
 2. Building the `web`, `worker`, and `migrate` images.
@@ -33,7 +36,25 @@ API/security checks that passed, the WSL2 Isolate blocker, checks left unrun,
 and the native-Linux-only checks. Any result not recorded as **PASS** is not a
 claim of verification.
 
-## Current verification snapshot (2026-12-22)
+## Phase 7 verification snapshot (updated 2026-12-26)
+
+| Area | Actual status | Evidence / limitation |
+| --- | --- | --- |
+| Compose static validation (base + prod overlay) | **PASS (static)** | With dummy env values, `docker compose -f docker-compose.yml config -q` and `docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q` exited `0`; resolved configuration contains all 9 base services plus `caddy`, and resolved `web` has no published host ports in the overlay (`ports: !override []`). Re-validated 2026-12-26 after fixes. |
+| Hardened image build + base Compose runtime (Docker Desktop/WSL2, **not native Linux**) | **PASS on Docker Desktop/WSL2 — native Linux NOT RUN** | Fresh build of `phase7-verify-web`, `phase7-verify-migrate`, `phase7-verify-worker`; project `phase7-verify` base stack: `migrate` exited `0`; `postgres`, `redis`, `judge0-db`, `judge0-redis`, `web`, `worker`, `judge0-server` healthy; `judge0-worker` running. `/api/v1/health` 200 (`database: up`, `redis: up`); worker loopback `/health` 200 with queue metadata; `web`/`worker` uid 1001, not privileged; `no-new-privileges` on app containers; Judge0 containers privileged; app network internal-only vs Judge0 internal network; only `web` publishes `127.0.0.1:3000` in base stack; `judge0-server` not host-published; Docker-mode smoke 43 checks passed; 0 secret matches in fresh Judge0 logs. |
+| Production TLS overlay runtime (Docker Desktop/WSL2, **not native Linux**) | **PASS on Docker Desktop/WSL2 — native Linux/ACME NOT RUN** | `docker-compose.yml` + `docker-compose.prod.yml` with `APP_DOMAIN=localhost`, `NEXTAUTH_URL=https://localhost`: `web` has no host port, only `caddy` publishes 80/443 (tcp + udp); HTTP→HTTPS `308`; HTTPS `/api/v1/health` 200 with HSTS, API CSP, no `Server` header; `/login` nonce CSP (`strict-dynamic`, no `unsafe-eval`); `__Host-`/`__Secure-` cookies `Secure`/`HttpOnly`/`SameSite=Lax`/`Path=/`; login session worked; spoofed `X-Real-IP`/`X-Forwarded-For` ignored (`rl:login:ip:172.21.0.1`, spoofed key count 0); host `web:3000`/Judge0 `2358` unreachable. Caddy used its internal CA for localhost; public ACME issuance not tested. |
+| Native Linux Docker runtime deployment | **NOT RUN — BLOCKED** | Native Linux Docker Engine host unavailable; Docker Desktop/WSL2 is not an acceptable substitute for production Judge0/Isolate or native Linux sign-off. |
+| Judge0 API/config/network isolation/Redis auth (Docker Desktop/WSL2) | **PASS — `/workers` availability FAIL** | Unauth `/version` 401; auth `/version` 200 `"1.13.1"`; `/config_info` matches (`enable_network=false`, `allow_enable_network=false`, `enable_callbacks=false`, max CPU 30, wall 60, memory 1048576 KB, queue 100); `enable_network=true` submission rejected `422`; `web` cannot resolve/reach `judge0-server`/`judge0-db`/`judge0-redis`; `worker` resolves all; app Redis `PONG`; Judge0 Redis requires auth (`NOAUTH`); Judge0 services have no host port; fresh logs contain 0 `declare -x`/secret matches. **`GET /workers` returned queue `1.13.1` with `available: 0` (and `[]` before a job enqueued) while two Resque workers were running and consumed submissions — recheck on native Linux.** |
+| Live Judge0 CE Isolate five-language/resource-limit checks | **BLOCKED on WSL2 — native Linux NOT RUN** | Direct authenticated submissions for Python, C, C++, Java, and JavaScript all returned HTTP 201 then status `13 Internal Error` with missing `/box/script.py`, `/box/main.c`, `/box/main.cpp`, `/box/Main.java`, `/box/script.js`; logs show `Failed to create control group /sys/fs/cgroup/memory/box-1/: No such file or directory`; WSL2 kernel is cgroup v2 only and container cgroup v1 mount was denied. Local mock Judge0 (`scripts/mock-judge0.ts`) is plumbing-only and not sandbox evidence. |
+| Daily backup/restore scripts | **PASS locally + Docker Compose mode on Docker Desktop/WSL2** | Local PostgreSQL 18.7 WSL drill (2026-12-25): backup 223,077 bytes, SHA-256 OK, restore counts matched source, `Submission_submittedAt_id_idx` present, `--clean` passed, Prisma status up to date. Docker-mode Compose drill on Docker Desktop/WSL2 (2026-12-26): backup `college_code_hub_20261226T052610Z.dump` 116,039 bytes, SHA-256 OK, fresh restore counts `migrations=7 users=3 departments=2 labs=2 problems=2 assignments=1 submissions=0`, index present, 2 hidden test rows preserved, `--clean` passed, retention pruned synthetic 2020 archive, `prisma migrate status` up to date. Native Linux repeat pending. |
+| Local test/security/accessibility/performance verification | **PASS locally** | Post-override (2026-12-26): lint 0 warnings, typecheck/build clean, unit 26 files / 240 tests, integration 30 files / 134 tests (0 skipped, Redis 8), E2E 26 tests, smoke 43 checks (local and Docker-mode), `npm audit` 0 vulnerabilities, Prisma validate/generate/migrate status/deploy valid; `perf:query-plan` 37 queries/0 unexpected large sequential scans; `perf:load` 0 errors (p95 ~417 ms); `perf:queue` 100/100 accepted against mock Judge0. Details in [`security.md`](security.md), [`performance.md`](performance.md), and [`accessibility.md`](accessibility.md). |
+| Historical Phase 4 WSL2 record | **Preserved — PARTIAL/BLOCKED** | Section 11 is the unchanged 2026-12-21/22 Windows 11 + WSL2 record: application tier passed; `/workers` statistics failed; live Isolate execution blocked (`13 Internal Error`, cgroup/`/box`). |
+
+## Historical verification snapshot (2026-12-22)
+
+The table below records the Phase 4-era Windows 11 + WSL2 execution and is
+preserved as historical evidence. It predates the Phase 7 Compose hardening and
+does not reflect the current topology.
 
 | Area | Actual status | Evidence / limitation |
 | --- | --- | --- |
@@ -63,15 +84,33 @@ claim of verification.
 | `migrate` | `docker/web.Dockerfile` target `builder` | `app` | none | none (one-shot) | Runs `npx prisma migrate deploy`; must exit `0` before web/worker start |
 | `judge0-db` | `postgres:17-alpine` | `judge0` (internal) | none | `pg_isready` | Dedicated Judge0 database; volume `judge0_postgres_data` |
 | `judge0-redis` | `redis:7-alpine` | `judge0` (internal) | none | `redis-cli -a ... ping` | Dedicated Judge0 Redis, password-protected, AOF off |
-| `judge0-server` | `judge0/judge0:1.13.1` | `judge0` (internal) | none | none | Privileged (isolate requirement); runs `rails db:create db:migrate db:seed` on boot |
-| `judge0-worker` | `judge0/judge0:1.13.1` | `judge0` (internal) | none | none | Privileged; `./scripts/workers` (Resque scheduler + workers) |
-| `worker` | `docker/worker.Dockerfile` | `app`, `judge0` | none | none | Non-root BullMQ worker; only service attached to both networks |
-| `web` | `docker/web.Dockerfile` target `runner` | `app` | `${APP_PORT:-3000}:3000` | Node `fetch` to `/api/v1/health` | Non-root Next.js standalone server |
+| `judge0-server` | `judge0/judge0:1.13.1` | `judge0` (internal) | none | Ruby TCP probe of Puma on `127.0.0.1:2358` (verified healthy on Docker Desktop/WSL2 2026-12-26; native Linux pending) | Privileged (isolate requirement); runs `rails db:create db:migrate db:seed` on boot via read-only patched `docker/judge0-server.sh` (keeps `/api/environment`, suppresses secret env dump) |
+| `judge0-worker` | `judge0/judge0:1.13.1` | `judge0` (internal) | none | none | Privileged; `bash /api/scripts/workers` via read-only patched `docker/judge0-worker.sh` (Resque scheduler + workers; suppresses secret env dump) |
+| `worker` | `docker/worker.Dockerfile` | `app`, `judge0` | none | Node `fetch` to loopback `/health` (`WORKER_HEALTH_PORT`, default `3001`) | Non-root BullMQ worker; only service attached to both networks; `/health` verified 200 on Docker Desktop/WSL2 2026-12-26 |
+| `web` | `docker/web.Dockerfile` target `runner` | `app` | `127.0.0.1:${APP_PORT:-3000}:3000` in base stack; **none** in prod overlay | Node `fetch` to `/api/v1/health` | Non-root Next.js standalone server; receives `JUDGE0_AUTH_TOKEN` (production env validation requires it for `web` and `worker`) |
+| `caddy` (in `docker-compose.prod.yml` only) | `caddy:2-alpine` | `app` | `80/tcp`, `443/tcp`, `443/udp` | none | TLS termination reverse proxy to `web:3000`; overwrites `X-Real-IP`/`X-Forwarded-Proto`; adds HSTS |
 
 Important configuration properties:
 
-- **Only `web` publishes a host port.** PostgreSQL, Redis, the BullMQ worker,
+- **Base stack:** only `web` publishes a host port, bound to loopback
+  (`127.0.0.1:${APP_PORT:-3000}:3000`). PostgreSQL, Redis, the BullMQ worker,
   and all Judge0 CE services are internal-only.
+- **Production overlay (`docker-compose.prod.yml` + `docker/Caddyfile`):** `web`
+  publishes no host port (`ports: !override []`); only `caddy` publishes 80/443
+  (and 443/udp for HTTP/3). Requires Docker Compose v2.24.4+ for the `!override`
+  tag. The overlay requires an `https://` `NEXTAUTH_URL` and forces
+  `ALLOW_INSECURE_LOCAL_HTTP="false"` for `web` and `worker`. Caddy overwrites
+  client-supplied `X-Real-IP` with `{remote_host}` and `X-Forwarded-Proto` with
+  `{scheme}`, sets `Strict-Transport-Security`, and removes the `Server` header.
+- **Required secrets:** `POSTGRES_PASSWORD` is required by Compose with no
+  default; strong `NEXTAUTH_SECRET`, `JUDGE0_AUTH_TOKEN`,
+  `JUDGE0_POSTGRES_PASSWORD`, and `JUDGE0_REDIS_PASSWORD` are also required.
+  `JUDGE0_AUTH_TOKEN` is passed to both `web` and `worker` because production
+  environment validation enforces it for both services (runtime verification on
+  2026-12-26 caught and fixed its initial omission from `web`).
+  Production app validation rejects placeholder/weak secrets and non-HTTPS
+  `NEXTAUTH_URL` (except the loopback-only `ALLOW_INSECURE_LOCAL_HTTP=true`
+  escape hatch, which the prod overlay forces false).
 - **Network split:** application services use the `app` network. Judge0 CE
   uses the internal-only `judge0` network (`internal: true`: no host port
   publishing and no outbound route). Only `worker` is dual-homed so it can
@@ -83,9 +122,20 @@ Important configuration properties:
   `MAX_CPU_TIME_LIMIT=30`, `MAX_WALL_TIME_LIMIT=60`,
   `MAX_MEMORY_LIMIT=1048576` (KB), `MAX_QUEUE_SIZE=100`.
 - **Health checks:** Compose defines health checks for `postgres`, `redis`,
-  `judge0-db`, `judge0-redis`, and `web`. There is intentionally no Docker
-  health check for `judge0-server`, `judge0-worker`, or `worker`; verify them
-  through logs and the API commands in sections 4 and 5.
+  `judge0-db`, `judge0-redis`, `web`, `worker` (loopback `/health`), and
+  `judge0-server` (Puma TCP probe). All reported healthy at runtime on Docker
+  Desktop/WSL2 on 2026-12-26; re-verify on native Linux.
+  `judge0-worker` has no Docker health check; verify it through logs and the
+  `/workers` API checks in section 7.1 (on the tested runtime `/workers`
+  reported `available: 0` despite two Resque workers processing submissions;
+  treat `/workers` availability as unreliable until re-checked on native Linux).
+- **Judge0 startup secret-dump suppression:** upstream Judge0 CE 1.13.1
+  `/api/scripts/server` and `/api/scripts/workers` dump the full container
+  environment to logs via `export | sudo tee /api/environment`. Compose mounts
+  read-only patched copies `docker/judge0-server.sh` and
+  `docker/judge0-worker.sh` that keep `/api/environment` but redirect stdout to
+  `/dev/null`; fresh logs verified 0 `declare -x`/secret matches. Re-check after
+  Judge0 image updates.
 - **Migrations and seed:** `migrate` runs before `web` and `worker` start
   (`service_completed_successfully`). It uses the builder image, which has the
   Prisma CLI and source needed for migrations and the optional seed.
@@ -103,7 +153,8 @@ Desktop on macOS/Windows is not a valid target for this stack.
 
 Required on the host:
 
-- Docker Engine 24+ with Compose v2 (`docker compose version`).
+- Docker Engine 24+ with Compose v2.24.4 or newer (`docker compose version`;
+  required by `docker-compose.prod.yml`'s `ports: !override` tag).
 - Permission to run Docker (root, `sudo`, or membership in the `docker` group).
 - A Linux kernel that supports Docker containers, cgroups, and privileged
   containers. Validate this with a small smoke container before continuing if
@@ -125,9 +176,14 @@ Operational/security assumptions:
   untrusted workloads. The Compose file does **not** mount the Docker socket.
 - Keep `.env` readable only by the deploying user (`chmod 600 .env`) and never
   commit or print it.
-- For production, place a TLS-terminating reverse proxy in front of `web`,
-  set `NEXTAUTH_URL` to the public HTTPS URL, and firewall off every port except
-  the proxy/web entry point. A reverse proxy is outside the scope of this guide.
+- For production, use the TLS overlay `docker-compose.prod.yml` with
+  `docker/Caddyfile` (Caddy terminates TLS and publishes 80/443; `web` publishes
+  no host port). Set `APP_DOMAIN` and an `https://` `NEXTAUTH_URL`, leave
+  `ALLOW_INSECURE_LOCAL_HTTP` unset/false, and firewall off every port except
+  80/443 (and SSH from restricted operator addresses). For private/internal
+  deployments, configure a private CA or mounted certificate inside the Caddy
+  site block instead of public ACME issuance. See
+  [`production-operations.md`](production-operations.md).
 
 ---
 
@@ -155,15 +211,18 @@ Set at least these values in `.env`:
 
 | Variable | Required value / notes |
 | --- | --- |
-| `NEXTAUTH_URL` | The browser-facing app URL, e.g. `http://localhost:3000` or `https://code.example.edu`. It must match the host/port used in the browser and verification commands. |
-| `NEXTAUTH_SECRET` | At least 32 characters; generate a random value. Required by `web` and `worker`. |
+| `NEXTAUTH_URL` | The browser-facing app URL, e.g. `http://localhost:3000` (base stack local verification with `ALLOW_INSECURE_LOCAL_HTTP=true`) or `https://code.example.edu` (production overlay; must match `https://${APP_DOMAIN}`). It must match the host/port used in the browser and verification commands. |
+| `NEXTAUTH_SECRET` | At least 32 characters and a strong non-placeholder value; generate a random value. Required by `web` and `worker`. |
 | `SEED_ADMIN_EMAIL`, `SEED_ADMIN_NAME` | Seed bootstrap admin identity. |
 | `SEED_ADMIN_PASSWORD`, `SEED_DEMO_PASSWORD` | Seed account passwords. Must be 12–128 characters with uppercase, lowercase, digit, and special character (`passwordSchema`). Replace the example values for any real deployment. |
-| `JUDGE0_AUTH_TOKEN` | Required. Sent by `worker` as `X-Auth-Token` and checked by Judge0. |
+| `JUDGE0_AUTH_TOKEN` | Required. Sent by `worker` as `X-Auth-Token` and checked by Judge0. Production requires a strong non-placeholder value. |
 | `JUDGE0_POSTGRES_PASSWORD` | Required. Dedicated Judge0 database password. |
 | `JUDGE0_REDIS_PASSWORD` | Required. Dedicated Judge0 Redis password. |
-| `POSTGRES_PASSWORD` | Recommended to change from `postgres`. If it contains URL-reserved characters (`@`, `:`, `/`, `#`, `%`), percent-encode them for the derived `DATABASE_URL` or use a hex password. |
-| `APP_PORT` | Optional host port for `web` (default `3000`). |
+| `POSTGRES_PASSWORD` | **Required, no default.** At least 12 characters; use a URL-safe/hex value or percent-encode URL-reserved characters (`@`, `:`, `/`, `#`, `%`) for the derived `DATABASE_URL`. |
+| `APP_PORT` | Optional loopback host port for `web` in the base stack (default `3000`). The prod overlay removes `web`'s published port. |
+| `APP_DOMAIN` | Required by the prod overlay: public DNS name Caddy obtains a certificate for (for example `code.example.edu`). |
+| `ALLOW_INSECURE_LOCAL_HTTP` | Local loopback-only escape hatch (default `false`). Set `true` only with an `http://localhost`/`127.0.0.1` `NEXTAUTH_URL` for local production-build smoke/E2E/Compose verification; rejected for non-loopback hosts and forced `false` by the prod overlay. |
+| `WORKER_HEALTH_PORT` | Optional loopback worker health endpoint port (default `3001`). No host port is published. |
 | `JUDGE0_WORKER_COUNT` | Optional Judge0 worker count (default `2`). |
 
 Notes:
@@ -181,12 +240,16 @@ Notes:
 ```bash
 docker compose config -q
 docker compose config --services
+docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
+docker compose -f docker-compose.yml -f docker-compose.prod.yml config --services
 ```
 
-`docker compose config -q` must exit `0`. Do not run plain `docker compose config`
-in shared terminals/logs because it prints interpolated secrets. Expected
-services: `postgres`, `redis`, `migrate`, `judge0-db`, `judge0-redis`,
-`judge0-server`, `judge0-worker`, `worker`, `web`.
+`config -q` must exit `0` for both the base stack and the production overlay
+(use dummy required env values for static validation if needed). Do not run
+plain `docker compose config` in shared terminals/logs because it prints
+interpolated secrets. Expected base services: `postgres`, `redis`, `migrate`,
+`judge0-db`, `judge0-redis`, `judge0-server`, `judge0-worker`, `worker`,
+`web`. The production overlay adds `caddy` and removes `web`'s host port.
 
 ---
 
@@ -206,7 +269,7 @@ What this does:
 - Builds `worker` from `docker/worker.Dockerfile` (Prisma Client + source,
   non-root `worker` user, entrypoint
   `node node_modules/tsx/dist/cli.mjs src/worker/index.ts`).
-- Pulls `postgres:17-alpine`, `redis:7-alpine`, and `judge0/judge0:1.13.1`.
+- Pulls `postgres:17-alpine`, `redis:7-alpine`, and `judge0/judge0:1.13.1`; with the production overlay it also pulls `caddy:2-alpine`.
 
 Expected:
 
@@ -271,11 +334,14 @@ docker compose run --rm migrate npx prisma migrate status
 Expected:
 
 - `docker compose ps -a` shows `migrate` as `Exited (0)`.
-- On a fresh volume, migrate logs show the four committed migrations applied
+- On a fresh volume, migrate logs show the seven committed migrations applied
   (`init_phase1`, `phase2_lab_management`, `phase3_assignments_and_problems`,
-  `phase4_submissions_and_progress`). On a re-run it reports no pending
-  migrations.
-- `prisma migrate status` reports **4 migrations found** and **Database schema
+  `phase4_submissions_and_progress`, `phase5_grading_and_evaluation`,
+  `phase6_leaderboards_notifications`,
+  `phase7_submission_timeline_index`). On a re-run it reports no pending
+  migrations. (The historical Phase 4 record in section 11 shows the four
+  migrations that existed on 2026-12-22.)
+- `prisma migrate status` reports **7 migrations found** and **Database schema
   is up to date**.
 
 ### Optional development seed
@@ -302,6 +368,18 @@ The seed is idempotent and preserves existing account passwords when re-run. If
 the seed fails with a password validation error, update the seed password values
 in `.env` to satisfy the 12+ character policy above.
 
+### Production TLS overlay startup
+
+For production (or a staging TLS deployment), start with the overlay instead:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
+docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --tail=100 caddy
+```
+
+Expected: `caddy` publishes 80/443, `web`/`worker` run with `NEXTAUTH_URL=https://${APP_DOMAIN}` and `ALLOW_INSECURE_LOCAL_HTTP=false`, and `web` has no published host port. Public DNS for `APP_DOMAIN` and inbound 80/443 are required for ACME TLS; for private deployments configure a private CA/certificate in `docker/Caddyfile` as described in [`production-operations.md`](production-operations.md).
+
 ### Judge0 startup logs
 
 ```bash
@@ -327,11 +405,16 @@ migration, wait for `judge0-server` to finish and then run
 ```bash
 docker compose ps
 curl -fsS http://localhost:3000/api/v1/health
+# Production overlay instead:
+# curl -fsS "https://${APP_DOMAIN}/api/v1/health"
+# Worker liveness inside the container (loopback only, no host port):
+docker compose exec -T worker node -e 'fetch("http://127.0.0.1:3001/health").then(async (r) => { console.log(r.status, await r.text()); process.exit(r.ok ? 0 : 1); })'
 ```
 
 If you changed `APP_PORT`, replace `3000` with that port (or use
 `http://localhost:${APP_PORT}/api/v1/health` in a shell where `APP_PORT` is
-exported).
+exported). The base stack publishes `web` on loopback only; never expose port
+3000 directly to an untrusted network — use the TLS overlay in production.
 
 Expected HTTP `200` response from `/api/v1/health`:
 
@@ -357,8 +440,13 @@ Expected `docker compose ps` state:
 - `postgres`, `redis`, `judge0-db`, `judge0-redis`: `running (healthy)`.
 - `web`: `running (healthy)` (the Compose health check polls
   `/api/v1/health` from inside the container).
-- `worker`, `judge0-server`, `judge0-worker`: `running`. These three have no
-  Compose health check; confirm them with logs and the checks in section 7.
+- `worker`: `running (healthy)` (the Compose health check polls the loopback
+  `/health` endpoint on `WORKER_HEALTH_PORT`, default `3001`; it reports only
+  liveness and queue metadata).
+- `judge0-server`: `running (healthy)` once the Puma TCP probe passes (verified
+healthy on Docker Desktop/WSL2 2026-12-26; re-verify on a native Linux Docker host).
+- `judge0-worker`: `running`. It has no Compose health check; confirm it with
+  logs and the `/workers` API check in section 7.1.
 - `migrate`: `exited (0)` when using `docker compose ps -a`.
 
 Unauthenticated API checks:
@@ -483,10 +571,13 @@ docker network inspect college-code-hub_judge0 --format 'judge0 internal={{.Inte
 docker network inspect college-code-hub_app --format 'app internal={{.Internal}}'
 ```
 
-Expected:
+Expected (base stack):
 
-- `docker compose port web 3000` prints `0.0.0.0:3000` or `[::]:3000` (or the
-  configured `APP_PORT` mapping).
+- `docker compose port web 3000` prints `127.0.0.1:3000` (or the configured
+  `APP_PORT` mapping on loopback). With the production overlay
+  (`docker compose -f docker-compose.yml -f docker-compose.prod.yml port web 3000`),
+  no host port is published (the command prints nothing or reports no mapping);
+  `docker compose ... port caddy 443` prints the `443` mapping instead.
 - `docker compose port judge0-server 2358` prints no published mapping (or an
   error that there is no published port). It must **not** print a host port.
 - `judge0 internal=true`; `app internal=false`.
@@ -1059,7 +1150,14 @@ longer needed.
 
 ---
 
-## 11. Verification record
+## 11. Verification record (historical Phase 4 — 2026-12-22)
+
+> **Historical record:** section 11 preserves the 2026-12-21/22 Windows 11 +
+> WSL2 verification of the Phase 4-era stack unchanged. It predates Phase 5–7
+> (later migrations, hardened Compose, worker/Judge0 health checks, loopback
+> port binding, and the production TLS overlay) and its "Phase 5 not started"
+> notes describe only that date. See the Phase 7 snapshot at the top and
+> section 12 for the current verification status.
 
 **Record status: PARTIAL — 2026-12-22.** This record combines the application-tier
 checks from 2026-12-21 with a Judge0 CE 1.13.1 API and Isolate smoke check on
@@ -1213,7 +1311,192 @@ This record does not approve Phase 5 or claim Judge0 Isolate security. Phase 4
 remains partially verified: the application tier, Judge0 API/security
 configuration, and authenticated validation checks passed, but real code
 execution is BLOCKED until the BLOCKED and NOT RUN rows are executed and
-recorded on a native Linux host. Phase 5 has not been started.
+recorded on a native Linux host. Phase 5 had not been started on the date of
+this historical record (Phases 5–6 were implemented and accepted locally
+afterward; see [`roadmap.md`](roadmap.md)).
+
+## 12. Phase 7 hardening and verification record (2026-12-25; runtime record added 2026-12-26)
+
+### 12.1 Changes to the Compose topology (static review, updated with runtime fixes)
+
+- `docker-compose.yml`:
+  - `POSTGRES_PASSWORD` is required with no default
+    (`${POSTGRES_PASSWORD:?...}`), and the derived application `DATABASE_URL`
+    uses the same required secret.
+  - `web` publishes `127.0.0.1:${APP_PORT:-3000}:3000` (loopback only) instead
+    of all interfaces.
+  - `web` and `worker` pass `ALLOW_INSECURE_LOCAL_HTTP` (default `false`) and
+    `JUDGE0_AUTH_TOKEN`; the token was added to `web` after the initial runtime
+    check showed production env validation/health failed without it.
+  - `worker` exposes a loopback-only Node `/health` endpoint on
+    `WORKER_HEALTH_PORT` (default `3001`, reporting `status`, uptime, queue
+    name/prefix/concurrency only) and has a Compose healthcheck polling it with
+    Node `fetch`.
+  - `judge0-server` has a Compose healthcheck using Ruby `TCPSocket` against
+    Puma port `2358`.
+  - Judge0 CE startup commands use read-only patched scripts
+    `docker/judge0-server.sh` and `docker/judge0-worker.sh` that retain
+    `/api/environment` but suppress the upstream `export | sudo tee
+    /api/environment` secret dump from container logs; `/api/scripts/server` and
+    `/api/scripts/workers` are overridden with `bash /api/scripts/...`.
+  - `worker`, `web`, and `judge0-server` wait for their dependencies as before;
+    migrations are unchanged in ordering (`service_completed_successfully`).
+- `docker-compose.prod.yml` (new):
+  - Adds `caddy:2-alpine` publishing `80/tcp`, `443/tcp`, and `443/udp` on the
+    `app` network, mounting `./docker/Caddyfile:ro`, with persistent
+    `caddy_data`/`caddy_config` volumes.
+  - Overrides `web.ports` to `[]` using `!override` (requires Compose
+    v2.24.4+), so only Caddy is externally reachable.
+  - Requires `APP_DOMAIN` and an `https://` `NEXTAUTH_URL`; forces
+    `ALLOW_INSECURE_LOCAL_HTTP="false"` for `web` and `worker`.
+- `docker/Caddyfile` (new):
+  - Site `{$APP_DOMAIN}` reverse-proxies to `web:3000` with `encode zstd gzip`.
+  - Overwrites `X-Real-IP` (`{remote_host}`) and `X-Forwarded-Proto`
+    (`{scheme}`) so clients cannot spoof rate-limit/audit IPs.
+  - Adds `Strict-Transport-Security: max-age=31536000; includeSubDomains` and
+    removes `Server`; JSON access logs to stdout.
+- Application-side hardening paired with the topology: nonce-based CSP with
+  `strict-dynamic`, strict API CSP, static security headers/HSTS in
+  `next.config.ts`/`src/lib/security/headers.ts`, production environment
+  validation in `src/env.ts`, HTTPS-derived secure cookies in
+  `src/server/auth/auth-options.ts`, hardened `getClientIp()` in
+  `src/server/api/request.ts`. See [`security.md`](security.md).
+
+### 12.2 Static validation evidence
+
+Executed on 2026-12-25 and re-validated on 2026-12-26 after Compose fixes, using
+dummy environment values (secrets not printed):
+
+| Command | Result |
+| --- | --- |
+| `docker compose -f docker-compose.yml config -q` (with dummy env) | Exit `0`; resolved services: `judge0-db`, `judge0-redis`, `judge0-server`, `postgres`, `redis`, `migrate`, `worker`, `judge0-worker`, `web`. |
+| `docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q` (dummy env incl. `APP_DOMAIN`, HTTPS `NEXTAUTH_URL`) | Exit `0`; resolved services include `caddy` (ports `80/tcp`, `443/tcp`, `443/udp`); resolved `web` service has no published ports; `ALLOW_INSECURE_LOCAL_HTTP="false"` on `web`/`worker`; `JUDGE0_AUTH_TOKEN` present on `web`/`worker`. |
+| `npx prisma validate` | Valid. |
+| `npx prisma migrate status` (local embedded PostgreSQL 17 dev/test DBs) | 7 migrations applied; schema up to date. |
+
+This section is **config/CSS/YAML validation**; runtime behavior was verified
+separately on Docker Desktop/WSL2 in section 12.4 (still not native Linux).
+
+### 12.3 Local verification performed outside Docker
+
+All executed on Windows 11 + WSL2 Ubuntu (Redis 8.0.5 on `127.0.0.1:6380`,
+embedded PostgreSQL 17 on `127.0.0.1:5433`, PostgreSQL 18.7 drill server on
+`127.0.0.1:55432`); none of this is native Linux Docker/Compose runtime
+evidence:
+
+| Check | Result |
+| --- | --- |
+| `npm run lint` / `npm run typecheck` | Pass (0 warnings / clean; post-override re-run 2026-12-26). |
+| `npm run test:unit` | 26 files / 240 tests passed (post-override re-run 2026-12-26). |
+| `npm run test:integration` with `REDIS_URL=redis://127.0.0.1:6380` and `LIVE_BULLMQ_REDIS_URL=redis://127.0.0.1:6380/15` | 30 files / 134 tests passed, 0 skipped (post-override re-run 2026-12-26). |
+| `npm run test:e2e` (production build + Playwright + mock Judge0 + real worker) | 26 tests passed, 0 failed/skipped (re-run 2026-12-26 after final dependency overrides). |
+| `npm run smoke` against production build on seeded test DB | 43 checks passed (2026-12-25; later Docker-mode smoke also passed 43 checks on 2026-12-26). |
+| `npm audit --json` | 0 info/low/moderate/high/critical/total on 2026-12-26 after overrides `dompurify@3.5.2`, `deepmerge-ts@8.0.3`, `effect@3.22.6`. |
+| `npx prisma validate` / `generate` / `migrate status` / `migrate deploy` | Valid; Prisma Client v6.19.3 generated; 7 migrations up to date; no pending migrations. |
+| `npm run perf:query-plan` | 37 queries; 0 unexpected large sequential scans; added index `Submission_submittedAt_id_idx` measured improvement 14.511 ms → 0.329 ms (review) / 55.28 ms → 0.62 ms (initial capture). |
+| `npm run perf:load` | 15 s: 784 requests, 0 errors, p95 417.03 ms; 35 s: 1,630 requests, 0 errors, p95 415.90 ms. |
+| `npm run perf:queue` (mock Judge0 + WSL Redis 8) | 100/100 jobs `ACCEPTED` with all tests, 15.36 jobs/s, 0 failed/waiting/active/delayed; worker health `ok`. Not a Judge0 execution benchmark. |
+| `scripts/backup-postgres.sh` / `scripts/restore-postgres.sh` local restore drill (PostgreSQL 18.7 in WSL) | Backup 223,077 bytes, SHA-256 OK, source/restore counts matched, `Submission_submittedAt_id_idx` present, `--clean` restore passed, Prisma migrate status up to date. |
+| Compose static validation | Base stack and production overlay `config -q` exited `0` on 2026-12-25 and again after fixes on 2026-12-26 (see 12.2). |
+
+### 12.4 Docker runtime verification on Windows 11 + Docker Desktop/WSL2 (2026-12-26 — NOT native Linux)
+
+Docker daemon: `Server=29.10.2 OSType=linux OS=Docker Desktop Kernel=6.18.58.1-microsoft-standard-WSL2`, Compose `v5.8.1`. Project `phase7-verify` with dummy secrets (never printed); base stack and production overlay were exercised. This evidence is from **Docker Desktop/WSL2, not a native Linux Docker Engine host**.
+
+**Images and base stack**
+
+- Fresh `docker compose build` produced `phase7-verify-web`, `phase7-verify-migrate`, and `phase7-verify-worker` images.
+- `migrate` exited `0` with all 7 migrations; `postgres`, `redis`, `judge0-db`, `judge0-redis`, `web`, `worker`, and `judge0-server` all reached `healthy`; `judge0-worker` ran (no Compose healthcheck).
+- `GET http://127.0.0.1:3000/api/v1/health` returned `200` with `database: up`, `redis: up`. Worker loopback `GET /health` returned `200` with status/uptime/queue metadata.
+- `web` (`uid=1001(nextjs)`) and `worker` (`uid=1001(worker)`) are non-root and not privileged; `judge0-server`/`judge0-worker` are privileged as required by Isolate; app containers have `no-new-privileges=true`.
+- Base stack publishes only `web` on `127.0.0.1:3000`; `judge0-server` has no host port (`port` resolves `:0`), host access to Judge0 `2358` failed. `judge0` network is `internal=true`; app network is not internal.
+- Judge0 checks from `worker`: unauthenticated `/version` 401; authenticated `/version` 200 `"1.13.1"`; `/config_info` matches `enable_network=false`, `allow_enable_network=false`, `enable_callbacks=false`, `max_cpu_time_limit=30`, `max_wall_time_limit=60`, `max_memory_limit=1048576`, `max_queue_size=100`; `enable_network=true` submission rejected `422` (`"enabling network is not allowed"`). App Redis `PING`→`PONG`; Judge0 Redis without password returns `NOAUTH Authentication required.`; `web` cannot resolve/reach `judge0-server`, `judge0-db`, `judge0-redis`; `worker` resolves all.
+- Fresh Judge0 logs after the patched-script fix contain 0 `declare -x`/secret-value matches; `/api/environment` file exists in container for Judge0's isolate integration.
+- `/workers` health API: returned `[]` before a submission and after exiting submissions `[{"queue":"1.13.1","size":0,"available":0,"idle":0,"working":0,"paused":0,"failed":0}]` even though two Resque worker processes were running and consumed submissions. This is a **FAIL** for the `available > 0` check; recheck on native Linux.
+
+**Docker-mode smoke**
+
+Containerized `npm run smoke` was run from the `phase7-verify-migrate` image attached to the running `web` container's network namespace with seeded Compose PostgreSQL/Redis: **43 checks passed**. This validates application flows against the Compose stack; it does not replace the blocked real-Judge0 five-language checks.
+
+**Docker-mode backup/restore drill**
+
+Executed via WSL Ubuntu using the Docker CLI/daemon integration against Compose `postgres`:
+
+- `scripts/backup-postgres.sh --docker` created `college_code_hub_20261226T052610Z.dump` (116,039 bytes) and `.sha256` (`OK`), validating the archive with `docker compose exec -T postgres pg_restore --list`.
+- `scripts/restore-postgres.sh --docker` into fresh `college_code_hub_restore` reported `migrations=7 users=3 departments=2 labs=2 problems=2 assignments=1 submissions=0`; `Submission_submittedAt_id_idx` present; 7 finished migrations; 2 hidden `TestCase` rows; `prisma migrate status` on restored DB reported schema up to date.
+- `--clean` restore into the existing target passed. A subsequent backup with `--retention-days 14` removed a synthetic 2020 archive/checksum pair while keeping newer archives.
+
+**Production TLS overlay**
+
+`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build` with `APP_DOMAIN=localhost`, `NEXTAUTH_URL=https://localhost` (dummy strong secrets):
+
+- `web` has no published host port; only `caddy` publishes `80/tcp`, `443/tcp`, `443/udp`; `web` resolves `NEXTAUTH_URL=https://localhost` and `ALLOW_INSECURE_LOCAL_HTTP=false`.
+- `http://localhost/api/v1/health` → `308 Permanent Redirect` to `https://localhost/api/v1/health`.
+- HTTPS `/api/v1/health` → `200`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`, API CSP (`default-src 'none'; ...`), no `Server` header; `Via: 1.1 Caddy`.
+- `/login` → `200` with per-request nonce CSP, `'strict-dynamic'`, no `'unsafe-eval'`.
+- Credential login through Caddy set `__Host-next-auth.csrf-token` and `__Secure-next-auth.session-token`/`callback-url` with `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`; `/api/auth/session` returned the expected `SUPER_ADMIN` session.
+- Spoofed `X-Real-IP: 203.0.113.99` / `X-Forwarded-For: 203.0.113.99` on a login attempt produced rate-limit key `rl:login:ip:172.21.0.1` and 0 keys containing `203.0.113.99` (Caddy overwrote headers).
+- TLS was served with Caddy's internal CA for `localhost` (`curl -k`/Node TLS verification disabled for the test); public-DNS/ACME issuance was not tested. Host access to `web:3000` and Judge0 `2358` failed.
+
+**Live Judge0 CE execution (BLOCKED)**
+
+Direct authenticated `POST /submissions?base64_encoded=false&wait=true` through the Compose `worker` for the five configured languages all returned HTTP `201` and then status `13 Internal Error`:
+
+| Language | Language ID | Missing file in message |
+| --- | --- | --- |
+| Python | 71 | `/box/script.py` |
+| C | 50 | `/box/main.c` |
+| C++ | 54 | `/box/main.cpp` |
+| Java | 62 | `/box/Main.java` |
+| JavaScript | 63 | `/box/script.js` |
+
+`judge0-server` logs showed `Failed to create control group /sys/fs/cgroup/memory/box-1/: No such file or directory` and `chown: cannot access '/box'`. The WSL2 kernel mounts only `cgroup2` (controllers include `memory`), and a cgroup v1 `memory` mount inside the container was denied (`permission denied`) even as root. Therefore real Judge0 CE execution, hidden-result redaction runtime proof, compile/runtime/TLE/network/memory/output limits, and worker recovery against Judge0 remain **BLOCKED until a native Linux host**.
+
+### 12.5 Native Linux Docker verification still required (NOT RUN — BLOCKED)
+
+No native Linux Docker Engine host was available, so the following must be run
+and recorded on a native Linux host before production sign-off:
+
+1. `docker compose build --pull` for the hardened `web`, `worker`, and `migrate`
+   images, and `docker compose -f docker-compose.yml -f docker-compose.prod.yml pull` for `caddy`.
+2. Clean `docker compose [-f docker-compose.prod.yml] up -d` startup; `migrate`
+   exits `0` with all 7 migrations; PostgreSQL/Redis/Judge0 DB/Redis (`healthy`);
+   `web` (`healthy`); `worker` (`healthy` via loopback `/health`);
+   `judge0-server` TCP healthcheck behavior; `judge0-worker` `/workers`
+   (`available > 0` — failed on Docker Desktop/WSL2) and Judge0 startup logs
+   free of secret dumps.
+3. Port exposure checks: base stack `web` bound `127.0.0.1:3000`; production
+   overlay has no `web` host port and only `caddy` publishes 80/443; Judge0,
+   PostgreSQL, Redis remain unpublished; network isolation and privilege
+   boundaries as in sections 7.2–7.5.
+4. Caddy TLS issuance/termination for the real `APP_DOMAIN` (public ACME or
+   documented private CA), HTTPS redirects/headers (HSTS), `X-Real-IP`/
+   `X-Forwarded-Proto` overwrite, secure session cookies over HTTPS, rejection
+   of HTTP `NEXTAUTH_URL` in production, and proxy-header spoofing rejection
+   through the real ingress; optionally load-test through Caddy/TLS.
+5. Real Judge0 CE execution for Python, C, C++, Java, and JavaScript through
+   the app, including graded hidden-test redaction, execution limits
+   (compile/runtime/TLE/network/memory/output truncation), rate limits, and
+   worker recovery (sections 8–9). The WSL2 blocker recorded in section 12.4
+   and section 11.4 is expected to remain on WSL2/Docker Desktop; use native
+   Linux.
+6. Docker-mode backup/restore: `bash scripts/backup-postgres.sh --docker` and
+   `bash scripts/restore-postgres.sh --docker --database <fresh-db> <dump>`
+   against the Compose `postgres` service, including retention pruning (passed
+   on Docker Desktop/WSL2 2026-12-26; repeat on native Linux).
+7. Re-run lint/typecheck/unit/integration/smoke/E2E/load on the native Linux
+   host and record exact results/timestamps.
+
+### 12.6 Phase 7 sign-off status
+
+| Field | Value |
+| --- | --- |
+| Overall result | **INCOMPLETE — not marked complete** |
+| Runtime verification | PASS on Docker Desktop/WSL2 (not native Linux) for fresh image build, base stack healthchecks, production Caddy localhost HTTPS/redirect/HSTS/nonce-CSP/secure-cookies/header-overwrite, network/privilege isolation, Judge0 auth/config/Redis auth/secret-log suppression, Docker-mode smoke (43), Docker-mode backup/restore drill. **FAIL:** Judge0 `/workers` `available: 0` while Resque workers consumed submissions. |
+| Local verification | PASS for lint, typecheck, unit (26/240), integration (30/134, 0 skipped), E2E (26), smoke (43 local + 43 Docker-mode), query-plan/load/queue checks, `npm audit` 0 vulnerabilities, Prisma validate/generate/migrate status/deploy, and static Compose/prod-overlay config validation |
+| Blocked | Clean native Linux Docker/Compose deployment and runtime re-verification, public-DNS/ACME TLS issuance, real Judge0 CE Isolate sandbox/five-language/resource-limit/hidden-test live proof/worker recovery, and `/workers` availability recheck |
+| Residual risks | `deepmerge-ts@8.0.3`/`effect@3.22.6` are forced overrides outside `@prisma/config`'s declared ranges (validated across tooling/tests/images; re-check on Prisma upgrades); Judge0 startup scripts are patched read-only copies that must be re-checked on Judge0 image updates; base image tags should be pinned to digests for production |
+| Follow-up | Execute section 12.5 on a native Linux Docker Engine host, then update this record and request Phase 7 approval. |
 
 ## Appendix A: API verification helper
 

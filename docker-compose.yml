@@ -1,10 +1,16 @@
-# College Code Hub application stack (Phase 4: web, worker, Judge0 CE,
-# PostgreSQL, Redis).
+# College Code Hub application stack (web, worker, Judge0 CE, PostgreSQL,
+# Redis).
 # Usage:
-#   1. Copy .env.example to .env and set strong secrets (including
-#      JUDGE0_AUTH_TOKEN, JUDGE0_POSTGRES_PASSWORD, and JUDGE0_REDIS_PASSWORD).
-#   2. docker compose up -d --build
-#   3. Optional demo data (development seed):
+#   1. Copy .env.example to .env and set strong secrets (POSTGRES_PASSWORD,
+#      NEXTAUTH_SECRET, JUDGE0_AUTH_TOKEN, JUDGE0_POSTGRES_PASSWORD,
+#      JUDGE0_REDIS_PASSWORD). POSTGRES_PASSWORD is required and has no
+#      default; use a URL-safe value (for example hex) or percent-encode it.
+#   2. Local HTTP verification on loopback only: set
+#      ALLOW_INSECURE_LOCAL_HTTP=true and NEXTAUTH_URL=http://localhost:3000.
+#      Production TLS deployment: use docker-compose.prod.yml (Caddy reverse
+#      proxy with HTTPS) and never enable ALLOW_INSECURE_LOCAL_HTTP.
+#   3. docker compose up -d --build
+#   4. Optional demo data (development seed):
 #        docker compose run --rm -e NODE_ENV=development migrate npm run db:seed
 #
 # The one-shot `migrate` service applies committed Prisma migrations before
@@ -13,15 +19,18 @@
 # database/Redis pair and requires privileged containers for its isolate
 # sandbox; it is only reachable from the worker over an internal-only network.
 # Application services use the `app` network; only `worker` is attached to both
-# `app` and the internal `judge0` network.
-# Deployment and verification runbook: docs/docker-verification.md (prepared;
-# Docker/Compose and live Judge0 checks have not yet been executed).
+# `app` and the internal `judge0` network. The web port is bound to loopback
+# only; production traffic terminates TLS at the reverse proxy in
+# docker-compose.prod.yml.
+# Deployment and verification runbook: docs/docker-verification.md and
+# docs/production-operations.md (Docker/Compose and live Judge0 checks have not
+# yet been executed on a native Linux Docker host).
 
 name: college-code-hub
 
 # Password characters that are reserved in URLs (for example @, :, /) must be
 # percent-encoded in POSTGRES_PASSWORD or the URL below will be malformed.
-x-database-url: &database-url "postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-college_code_hub}?schema=public"
+x-database-url: &database-url "postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (URL-safe, at least 12 characters)}@postgres:5432/${POSTGRES_DB:-college_code_hub}?schema=public"
 
 services:
   postgres:
@@ -30,7 +39,7 @@ services:
     networks: [app]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (URL-safe, at least 12 characters)}
       POSTGRES_DB: ${POSTGRES_DB:-college_code_hub}
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -129,6 +138,11 @@ services:
     restart: unless-stopped
     privileged: true
     networks: [judge0]
+    # Patched startup script keeps `/api/environment` but stops Judge0 from
+    # printing container secrets to logs via `export | sudo tee`.
+    command: ["bash", "/api/scripts/server"]
+    volumes:
+      - ./docker/judge0-server.sh:/api/scripts/server:ro
     environment:
       RAILS_ENV: production
       JUDGE0_TELEMETRY_ENABLE: "false"
@@ -156,13 +170,31 @@ services:
         condition: service_healthy
       judge0-redis:
         condition: service_healthy
+    healthcheck:
+      # Judge0 CE 1.13.1 has no documented /health route; probe the Puma TCP
+      # listener with the Ruby runtime that ships in the image. Static-only
+      # until verified on a native Linux Docker host.
+      test:
+        [
+          "CMD",
+          "ruby",
+          "-rsocket",
+          "-e",
+          "TCPSocket.new('127.0.0.1', 2358).close",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
 
   judge0-worker:
     image: judge0/judge0:1.13.1
-    command: ["./scripts/workers"]
+    command: ["bash", "/api/scripts/workers"]
     restart: unless-stopped
     privileged: true
     networks: [judge0]
+    volumes:
+      - ./docker/judge0-worker.sh:/api/scripts/workers:ro
     environment:
       RAILS_ENV: production
       JUDGE0_TELEMETRY_ENABLE: "false"
@@ -203,6 +235,8 @@ services:
       REDIS_URL: redis://redis:6379
       NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
       NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?Set NEXTAUTH_SECRET in .env (at least 32 characters)}
+      ALLOW_INSECURE_LOCAL_HTTP: ${ALLOW_INSECURE_LOCAL_HTTP:-false}
+      WORKER_HEALTH_PORT: ${WORKER_HEALTH_PORT:-3001}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       JUDGE0_URL: http://judge0-server:2358
       JUDGE0_AUTH_TOKEN: ${JUDGE0_AUTH_TOKEN:?Set JUDGE0_AUTH_TOKEN in .env}
@@ -231,6 +265,18 @@ services:
         condition: service_completed_successfully
       judge0-server:
         condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   web:
     build:
@@ -240,13 +286,17 @@ services:
     restart: unless-stopped
     networks: [app]
     ports:
-      - "${APP_PORT:-3000}:3000"
+      # Loopback-only in the base stack; production traffic enters through the
+      # TLS reverse proxy in docker-compose.prod.yml.
+      - "127.0.0.1:${APP_PORT:-3000}:3000"
     environment:
       NODE_ENV: production
       DATABASE_URL: *database-url
       REDIS_URL: redis://redis:6379
       NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
       NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?Set NEXTAUTH_SECRET in .env (at least 32 characters)}
+      ALLOW_INSECURE_LOCAL_HTTP: ${ALLOW_INSECURE_LOCAL_HTTP:-false}
+      JUDGE0_AUTH_TOKEN: ${JUDGE0_AUTH_TOKEN:?Set JUDGE0_AUTH_TOKEN in .env}
       SESSION_MAX_AGE_SECONDS: ${SESSION_MAX_AGE_SECONDS:-28800}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       SUBMISSION_QUEUE_NAME: ${SUBMISSION_QUEUE_NAME:-code-submissions}

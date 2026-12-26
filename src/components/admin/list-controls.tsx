@@ -129,7 +129,11 @@ export function Pagination({
 
 export function TableShell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="overflow-x-auto rounded-xl border bg-card shadow-sm">
+    <div
+      // Horizontal scroll containers must be keyboard focusable (WCAG 2.1.1).
+      tabIndex={0}
+      className="overflow-x-auto rounded-xl border bg-card shadow-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+    >
       <table className="w-full min-w-[720px] text-left text-sm">{children}</table>
     </div>
   );

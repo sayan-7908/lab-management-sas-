@@ -70,6 +70,21 @@ export function normalizeLeaderboardWeights(value: unknown): LeaderboardWeights 
 }
 
 const timeZoneFormatters = new Map<string, Intl.DateTimeFormat>();
+const dateKeyFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function dateKeyFormatter(timeZone: string): Intl.DateTimeFormat {
+  let formatter = dateKeyFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    dateKeyFormatters.set(timeZone, formatter);
+  }
+  return formatter;
+}
 
 function partsFormatter(timeZone: string): Intl.DateTimeFormat {
   let formatter = timeZoneFormatters.get(timeZone);
@@ -182,8 +197,9 @@ export function localDateKey(
   date: Date,
   timeZone = DEFAULT_COLLEGE_TIMEZONE,
 ): string {
-  const parts = getZonedDateParts(date, timeZone);
-  return `${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}`;
+  // `en-CA` formats as YYYY-MM-DD directly and is ~3x faster than
+  // formatToParts, which matters when scoring 100k+ submissions.
+  return dateKeyFormatter(normalizeTimeZone(timeZone)).format(date);
 }
 
 function shiftCalendarDateKey(key: string, days: number): string {

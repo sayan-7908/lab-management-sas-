@@ -26,18 +26,29 @@ export function normalizeHeaders(source: HeaderSource): Headers {
 }
 
 /**
- * Resolves the client IP. Forwarded headers are trusted only because the app is
- * expected to run behind a reverse proxy that overwrites them. Deployments
- * without a trusted proxy should ignore forwarded headers.
+ * Resolves the client IP for audit and rate-limiting keys.
+ *
+ * Security: the app is expected to run behind a reverse proxy that overwrites
+ * `X-Real-IP` and/or `X-Forwarded-For`. When only `X-Forwarded-For` is present
+ * we take the **last** entry (the address appended by the nearest trusted
+ * proxy), never the client-supplied first entry, which a remote client could
+ * spoof to evade login rate limits. `X-Real-IP` takes precedence because the
+ * documented proxy configuration overwrites it with `$remote_addr`.
  */
 export function getClientIp(source: HeaderSource): string {
   const headers = normalizeHeaders(source);
+  const realIp = headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
   const forwarded = headers.get("x-forwarded-for");
   if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
+    const parts = forwarded
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const last = parts[parts.length - 1];
+    if (last) return last;
   }
-  return headers.get("x-real-ip")?.trim() || "unknown";
+  return "unknown";
 }
 
 export function getUserAgent(source: HeaderSource): string | undefined {

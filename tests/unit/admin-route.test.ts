@@ -113,7 +113,7 @@ describe("admin route wrappers", () => {
     expect(captured).toEqual({
       actorId: "11111111-1111-4111-8111-111111111111",
       actorRole: "SUPER_ADMIN",
-      ipAddress: "203.0.113.7",
+      ipAddress: "10.0.0.1",
       userAgent: "Vitest/1.0",
       requestId: "admin_req-12345",
     });

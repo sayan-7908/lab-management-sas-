@@ -2,6 +2,7 @@ import { Worker } from "bullmq";
 import { getEnv } from "@/env";
 import { prisma } from "@/server/db/prisma";
 import { logger } from "@/server/observability/logger";
+import { createWorkerHealthServer } from "@/worker/health";
 import {
   createQueueConnection,
   JUDGE_SUBMISSION_JOB_NAME,
@@ -58,6 +59,27 @@ async function main(): Promise<void> {
   });
   worker.on("error", (error) => {
     logger.error("worker.error", { error: error.message });
+  });
+
+  let shuttingDown = false;
+  const healthState = {
+    startedAt: Date.now(),
+    queueName: env.SUBMISSION_QUEUE_NAME,
+    queuePrefix: env.SUBMISSION_QUEUE_PREFIX,
+    concurrency: env.SUBMISSION_WORKER_CONCURRENCY,
+    isShuttingDown: () => shuttingDown,
+  };
+  const healthServer = createWorkerHealthServer(healthState);
+  healthServer.on("error", (error) => {
+    logger.error("worker.health_server_error", {
+      error: error instanceof Error ? error.message : "unknown",
+    });
+  });
+  healthServer.listen(env.WORKER_HEALTH_PORT, "127.0.0.1", () => {
+    logger.info("worker.health_listening", {
+      host: "127.0.0.1",
+      port: env.WORKER_HEALTH_PORT,
+    });
   });
 
   const sweep = async () => {
@@ -142,7 +164,6 @@ async function main(): Promise<void> {
     notificationJobIntervalMs: env.NOTIFICATION_JOB_INTERVAL_MS,
   });
 
-  let shuttingDown = false;
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
@@ -150,6 +171,11 @@ async function main(): Promise<void> {
     clearInterval(sweepTimer);
     clearInterval(leaderboardTimer);
     clearInterval(notificationTimer);
+    await new Promise<void>((resolve) => {
+      healthServer.close(() => resolve());
+      // Close idle keep-alive probes promptly so shutdown cannot hang.
+      healthServer.closeAllConnections?.();
+    });
     try {
       await worker.close();
     } catch {

@@ -14,6 +14,8 @@
     "test:watch": "vitest --config vitest.config.mts",
     "test:unit": "vitest run --config vitest.config.mts",
     "test:integration": "vitest run --config vitest.integration.config.mts",
+    "pretest:e2e": "npm run build",
+    "test:e2e": "playwright test",
     "smoke": "tsx scripts/smoke-test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
@@ -22,6 +24,9 @@
     "db:studio": "prisma studio",
     "db:local:start": "tsx scripts/local-db.ts",
     "db:local:stop": "tsx scripts/local-db.ts --stop",
+    "perf:query-plan": "tsx scripts/query-plan-review.ts",
+    "perf:load": "tsx scripts/load-test.ts",
+    "perf:queue": "tsx scripts/queue-load-test.ts",
     "verify": "npm run lint && npm run typecheck && npm run test && npm run build"
   },
   "prisma": {
@@ -58,6 +63,8 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/turbopack": "4.3.5",
     "@types/node": "24.10.1",
     "@types/react": "19.2.7",
@@ -72,5 +79,10 @@
     "tsx": "4.20.6",
     "typescript": "5.9.3",
     "vitest": "5.1.2"
+  },
+  "overrides": {
+    "dompurify": "3.5.2",
+    "deepmerge-ts": "8.0.3",
+    "effect": "3.22.6"
   }
 }

@@ -348,10 +348,21 @@ describeLive("live Redis 7 BullMQ queue and worker", () => {
         isHiddenSnapshot: true,
       });
 
+      // The DB row is committed inside the processor before BullMQ records the
+      // job as completed, so poll briefly for the terminal queue state.
       const job = await queue.getJob(submission.id);
       expect(job).toBeTruthy();
-      expect(await job!.getState()).toBe("completed");
-      expect(job!.attemptsMade).toBe(2);
+      let jobState = await job!.getState();
+      const stateDeadline = Date.now() + 5_000;
+      while (jobState !== "completed" && Date.now() < stateDeadline) {
+        await sleep(50);
+        jobState = await job!.getState();
+      }
+      expect(jobState).toBe("completed");
+      // Re-fetch the job so attemptsMade reflects the completed attempt.
+      const finishedJob = await queue.getJob(submission.id);
+      expect(finishedJob).toBeTruthy();
+      expect(finishedJob!.attemptsMade).toBe(2);
 
       const progress = await prisma.studentProgress.findUniqueOrThrow({
         where: {

@@ -16,7 +16,7 @@ jobs:
   verify:
     name: Lint, typecheck, tests, build, smoke
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     services:
       postgres:
@@ -46,8 +46,14 @@ jobs:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/college_code_hub_test?schema=public
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/college_code_hub_test?schema=public
       REDIS_URL: redis://localhost:6379
+      # Dedicated Redis DB for the live BullMQ integration test (never DB 0).
+      LIVE_BULLMQ_REDIS_URL: redis://localhost:6379/15
       NEXTAUTH_URL: http://localhost:3000
       NEXTAUTH_SECRET: ci-only-secret-value-that-is-at-least-32-characters-long
+      JUDGE0_AUTH_TOKEN: ci-only-judge0-token-value-that-is-at-least-32-characters
+      # Production build/smoke run over loopback HTTP in CI only; the flag is
+      # ignored for non-loopback hosts and rejected by the prod Compose overlay.
+      ALLOW_INSECURE_LOCAL_HTTP: "true"
       SESSION_MAX_AGE_SECONDS: "28800"
       LOG_LEVEL: error
       SEED_ADMIN_EMAIL: admin@collegecodehub.local
@@ -121,3 +127,84 @@ jobs:
           fi
 
           npm run smoke
+
+  e2e:
+    name: Playwright E2E (Chromium desktop + mobile)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: college_code_hub_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d college_code_hub_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/college_code_hub_test?schema=public
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/college_code_hub_test?schema=public
+      REDIS_URL: redis://localhost:6379
+      E2E_REDIS_URL: redis://localhost:6379
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: ci-only-secret-value-that-is-at-least-32-characters-long
+      JUDGE0_AUTH_TOKEN: ci-only-judge0-token-value-that-is-at-least-32-characters
+      ALLOW_INSECURE_LOCAL_HTTP: "true"
+      SESSION_MAX_AGE_SECONDS: "28800"
+      LOG_LEVEL: error
+      SEED_ADMIN_EMAIL: admin@collegecodehub.local
+      SEED_ADMIN_NAME: CI Administrator
+      SEED_ADMIN_PASSWORD: Ci-Admin#Password-2026!
+      SEED_DEMO_PASSWORD: Ci-Demo#Password-2026!
+      NEXT_TELEMETRY_DISABLED: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate and generate Prisma Client
+        run: |
+          npx prisma validate
+          npx prisma generate
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E suite
+        run: npm run test:e2e
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report
+            test-results
+          retention-days: 7
+          if-no-files-found: ignore
