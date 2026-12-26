@@ -1498,6 +1498,26 @@ and recorded on a native Linux host before production sign-off:
 | Residual risks | `deepmerge-ts@8.0.3`/`effect@3.22.6` are forced overrides outside `@prisma/config`'s declared ranges (validated across tooling/tests/images; re-check on Prisma upgrades); Judge0 startup scripts are patched read-only copies that must be re-checked on Judge0 image updates; base image tags should be pinned to digests for production |
 | Follow-up | Execute section 12.5 on a native Linux Docker Engine host, then update this record and request Phase 7 approval. |
 
+### 12.7 Final native-Linux acceptance attempt (2026-12-26 — BLOCKED)
+
+A final acceptance attempt on 2026-12-26 re-checked the execution environment before deployment checks. The host was Windows (`Microsoft Windows NT 10.0.26300.0`); `docker context ls` listed only local `npipe` endpoints (`default`, `desktop-linux`), `DOCKER_HOST`/`DOCKER_CONTEXT` were unset, no SSH config or known hosts existed, and `docker info` reported `Server=29.10.2 OSType=linux OS=Docker Desktop Kernel=6.18.58.1-microsoft-standard-WSL2`. No native Linux Docker Engine host or remote Linux Docker context was available, so the deployment-specific checks in section 12.5 (Compose deployment, migrations in Compose, Judge0 `/workers`, real five-language execution, sandbox limits, queue recovery, Caddy/ACME/TLS, Docker-mode backup/restore) were **not run** and remain **BLOCKED / NOT TESTED**. Docker Desktop/WSL2 was not used as a substitute.
+
+Environment-independent regression checks were re-run on 2026-12-26:
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Lint | `npm run lint` | Pass, 0 warnings |
+| Typecheck | `npm run typecheck` | Pass |
+| Unit | `npm run test:unit` | 26 files / 240 tests passed |
+| Integration | `REDIS_URL=redis://127.0.0.1:6380`, `LIVE_BULLMQ_REDIS_URL=redis://127.0.0.1:6380/15`, `npm run test:integration` | 30 files / 134 tests passed, 0 skipped |
+| E2E (includes build) | `ALLOW_INSECURE_LOCAL_HTTP=true`, `E2E_REDIS_URL=redis://127.0.0.1:6380`, `npm run test:e2e` | 26 passed (1.3m) |
+| Build | `npm run build` | Pass |
+| Smoke (local) | production build + seeded local DB + `npm run smoke` | 43 checks passed |
+| Local backup/restore drill | WSL PostgreSQL 18.7 local server (not Docker), `scripts/backup-postgres.sh` / `scripts/restore-postgres.sh` | Passed: archive 223,077 bytes, SHA-256 OK, counts `migrations=7 users=3 departments=2 labs=2 problems=2 assignments=1 submissions=0`, `Submission_submittedAt_id_idx` present, 7 migrations, 2 hidden tests preserved, `--clean` restore passed, synthetic 2020 archive pruned with retention 14d |
+| Prisma / audit | `npx prisma validate`, `npx prisma migrate status`, `npm audit --json` | Valid; 7 migrations up to date; 0 vulnerabilities |
+
+No security controls, Compose configuration, or application code were changed. Phase 7 remains **INCOMPLETE — not production-ready** until section 12.5 passes on a native Linux Docker Engine host. A step-by-step execution checklist for the blocked gates is in [`native-linux-verification-handoff.md`](native-linux-verification-handoff.md).
+
 ## Appendix A: API verification helper
 
 Save the following code as `/tmp/verify-phase4.mjs` on the Docker host (Node
