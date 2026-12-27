@@ -41,15 +41,15 @@ export function NotificationBell({ initialCount }: { initialCount: number }) {
       asChild
       variant="ghost"
       size="icon"
-      className="relative"
+      className="relative rounded-xl"
       title={label}
       aria-label={label}
     >
       <Link href="/notifications">
-        <Bell className="size-4" />
+        <Bell className="size-4" aria-hidden="true" />
         {count > 0 && (
           <span
-            className="absolute top-1 right-1 flex min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] leading-4 font-semibold text-destructive-foreground tabular-nums"
+            className="absolute top-0.5 right-0.5 flex min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] leading-4 font-semibold text-destructive-foreground ring-2 ring-background tabular-nums"
             aria-hidden="true"
           >
             {count > 99 ? "99+" : count}

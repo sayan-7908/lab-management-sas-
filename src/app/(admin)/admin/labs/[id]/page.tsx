@@ -190,8 +190,8 @@ export default async function AdminLabDetailPage({
                 Responsible teacher
               </CardTitle>
               <CardDescription>
-                Every active lab must have exactly one responsible teacher, and
-                each teacher can be responsible for at most one active lab.
+                Every active lab must have exactly one responsible teacher. A
+                teacher can be responsible for multiple labs.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-5">

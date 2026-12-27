@@ -1,3 +1,4 @@
+import { cookies } from "next/headers";
 import { Prisma, type Role } from "@prisma/client";
 import {
   AppError,
@@ -6,6 +7,7 @@ import {
   ValidationError,
 } from "@/server/api/errors";
 import { writeAuditLog } from "@/server/audit/audit";
+import { usesSecureCookies } from "@/server/auth/cookie-policy";
 import { prisma } from "@/server/db/prisma";
 
 export type TeachingDbClient = typeof prisma | Prisma.TransactionClient;
@@ -67,7 +69,46 @@ export function requireOverrideReason(
   return overrideReason.trim();
 }
 
+export const TEACHER_LAB_COOKIE = "cch_teacher_lab";
+export const TEACHER_LAB_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
+
+export function teacherLabCookieOptions(nextAuthUrl: string) {
+  return {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    secure: usesSecureCookies(nextAuthUrl),
+    path: "/",
+    maxAge: TEACHER_LAB_COOKIE_MAX_AGE_SECONDS,
+  };
+}
+
+export function teacherLabCookieClearOptions(nextAuthUrl: string) {
+  return {
+    ...teacherLabCookieOptions(nextAuthUrl),
+    maxAge: 0,
+  };
+}
+
+/**
+ * Reads the teacher's selected-lab preference. The value is only a lookup
+ * hint; callers must always validate it against active assignments. Outside
+ * a request scope (integration tests, scripts) this safely returns null.
+ */
+export async function readSelectedTeacherLabId(): Promise<string | null> {
+  try {
+    const cookieStore = await cookies();
+    const value = cookieStore.get(TEACHER_LAB_COOKIE)?.value?.trim();
+    if (!value || value.length > 64) return null;
+    return value;
+  } catch {
+    return null;
+  }
+}
+
 export interface TeacherLabScope {
+  assignmentId: string;
+  assignedAt: Date;
+  assignedByName: string;
   teacherId: string;
   teacherCode: string;
   userId: string;
@@ -82,15 +123,46 @@ export interface TeacherLabScope {
   };
 }
 
-/**
- * Resolves a teacher's lab exclusively from the active TeacherLabAssignment.
- * Client-supplied lab IDs are never consulted.
- */
-export async function resolveTeacherLabScope(
+export interface TeacherLabOption {
+  id: string;
+  code: string;
+  name: string;
+  status: "DRAFT" | "ACTIVE" | "ARCHIVED";
+}
+
+export interface TeacherLabContext {
+  labs: TeacherLabOption[];
+  currentLabId: string | null;
+}
+
+const activeTeacherAssignmentSelect = {
+  id: true,
+  teacherId: true,
+  assignedAt: true,
+  assignedBy: { select: { name: true } },
+  teacher: { select: { teacherId: true, userId: true } },
+  lab: {
+    select: {
+      id: true,
+      code: true,
+      name: true,
+      roomNumber: true,
+      capacity: true,
+      status: true,
+      description: true,
+    },
+  },
+} satisfies Prisma.TeacherLabAssignmentSelect;
+
+type ActiveTeacherAssignment = Prisma.TeacherLabAssignmentGetPayload<{
+  select: typeof activeTeacherAssignmentSelect;
+}>;
+
+async function loadActiveTeacherAssignments(
   userId: string,
-  client: TeachingDbClient = prisma,
-): Promise<TeacherLabScope | null> {
-  const assignment = await client.teacherLabAssignment.findFirst({
+  client: TeachingDbClient,
+): Promise<ActiveTeacherAssignment[]> {
+  return client.teacherLabAssignment.findMany({
     where: {
       unassignedAt: null,
       teacher: {
@@ -98,30 +170,103 @@ export async function resolveTeacherLabScope(
         user: { deletedAt: null, status: "ACTIVE" },
       },
     },
-    orderBy: { assignedAt: "desc" },
-    select: {
-      teacherId: true,
-      teacher: { select: { teacherId: true, userId: true } },
-      lab: {
-        select: {
-          id: true,
-          code: true,
-          name: true,
-          roomNumber: true,
-          capacity: true,
-          status: true,
-          description: true,
-        },
-      },
-    },
+    orderBy: [
+      { assignedAt: "desc" },
+      { lab: { code: "asc" } },
+      { id: "asc" },
+    ],
+    select: activeTeacherAssignmentSelect,
   });
+}
+
+function selectActiveAssignment(
+  assignments: ActiveTeacherAssignment[],
+  selectedLabId: string | null,
+): ActiveTeacherAssignment | null {
+  if (assignments.length === 0) return null;
+  if (selectedLabId) {
+    const selected = assignments.find(
+      (assignment) => assignment.lab.id === selectedLabId,
+    );
+    if (selected) return selected;
+  }
+  return assignments[0] ?? null;
+}
+
+/**
+ * Resolves a teacher's active lab exclusively from active
+ * TeacherLabAssignment rows. The selected-lab cookie is validated against
+ * those rows; client-supplied lab IDs in requests are never trusted directly.
+ */
+export async function resolveTeacherLabScope(
+  userId: string,
+  client: TeachingDbClient = prisma,
+): Promise<TeacherLabScope | null> {
+  const [assignments, selectedLabId] = await Promise.all([
+    loadActiveTeacherAssignments(userId, client),
+    readSelectedTeacherLabId(),
+  ]);
+  const assignment = selectActiveAssignment(assignments, selectedLabId);
   if (!assignment) return null;
   return {
+    assignmentId: assignment.id,
+    assignedAt: assignment.assignedAt,
+    assignedByName: assignment.assignedBy.name,
     teacherId: assignment.teacherId,
     teacherCode: assignment.teacher.teacherId,
     userId: assignment.teacher.userId,
     lab: assignment.lab,
   };
+}
+
+/** Lists the active labs assigned to a teacher for the workspace switcher. */
+export async function getTeacherLabContext(
+  userId: string,
+  client: TeachingDbClient = prisma,
+  options?: { selectedLabId?: string | null },
+): Promise<TeacherLabContext> {
+  const selectedLabId =
+    options && "selectedLabId" in options
+      ? (options.selectedLabId ?? null)
+      : await readSelectedTeacherLabId();
+  const assignments = await loadActiveTeacherAssignments(userId, client);
+  const labs = assignments.map((assignment) => ({
+    id: assignment.lab.id,
+    code: assignment.lab.code,
+    name: assignment.lab.name,
+    status: assignment.lab.status,
+  }));
+  const selected = selectActiveAssignment(assignments, selectedLabId);
+  return {
+    labs,
+    currentLabId: selected?.lab.id ?? null,
+  };
+}
+
+/**
+ * Validates that a teacher is actively assigned to the requested lab.
+ * Cross-lab or unassigned IDs collapse to a 404 to avoid leaking existence.
+ */
+export async function requireTeacherLabAssignment(
+  userId: string,
+  labId: string,
+  client: TeachingDbClient = prisma,
+) {
+  const assignment = await client.teacherLabAssignment.findFirst({
+    where: {
+      labId,
+      unassignedAt: null,
+      teacher: {
+        userId,
+        user: { deletedAt: null, status: "ACTIVE" },
+      },
+    },
+    select: { id: true, labId: true },
+  });
+  if (!assignment) {
+    throw new NotFoundError("Lab assignment not found.");
+  }
+  return assignment;
 }
 
 export async function requireTeacherLabScope(

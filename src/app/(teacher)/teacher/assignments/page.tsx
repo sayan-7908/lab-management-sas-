@@ -42,7 +42,7 @@ export default async function TeacherAssignmentsPage({
       <>
         <PageHeader
           title="Assignments"
-          description="Create, organize, and publish coding assignments for your lab."
+          description="Create, organize, and publish coding assignments for your selected lab."
         />
         <NoActiveLabNotice />
       </>

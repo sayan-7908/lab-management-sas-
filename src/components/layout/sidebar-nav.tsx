@@ -19,7 +19,7 @@ export function SidebarNav({
   return (
     <nav
       aria-label="Primary navigation"
-      className="flex flex-1 flex-col gap-1 overflow-y-auto px-3 py-4"
+      className="relative flex flex-1 flex-col gap-1 overflow-y-auto px-3 py-3"
     >
       {items.map((item) => {
         const Icon = item.icon;
@@ -30,7 +30,7 @@ export function SidebarNav({
               key={item.label}
               aria-disabled="true"
               title={item.phase ? `Coming in ${item.phase}` : "Coming soon"}
-              className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted-foreground/75"
+              className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm text-muted-foreground/75"
             >
               <Icon className="size-4 shrink-0" />
               <span className="truncate">{item.label}</span>
@@ -52,21 +52,28 @@ export function SidebarNav({
             onClick={onNavigate}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "group flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-sidebar-ring",
+              "group relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium outline-none transition-all duration-150 focus-visible:ring-2 focus-visible:ring-sidebar-ring",
               active
-                ? "bg-sidebar-primary text-sidebar-primary-foreground shadow-sm"
-                : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+                ? "bg-linear-to-r from-[var(--brand-from)] via-[var(--brand-via)] to-[var(--brand-to)] text-white shadow-md shadow-indigo-500/25"
+                : "text-sidebar-foreground/75 hover:bg-sidebar-accent/80 hover:text-sidebar-accent-foreground",
             )}
           >
             <Icon
               className={cn(
-                "size-4 shrink-0",
+                "size-4 shrink-0 transition-transform duration-150",
                 active
-                  ? "text-sidebar-primary-foreground"
-                  : "text-muted-foreground group-hover:text-sidebar-accent-foreground",
+                  ? "text-white"
+                  : "text-muted-foreground group-hover:translate-x-0.5 group-hover:text-sidebar-accent-foreground",
               )}
+              aria-hidden="true"
             />
-            <span>{item.label}</span>
+            <span className="truncate">{item.label}</span>
+            {active && (
+              <span
+                aria-hidden="true"
+                className="ml-auto size-1.5 rounded-full bg-white/80"
+              />
+            )}
           </Link>
         );
       })}

@@ -4,7 +4,7 @@ import * as React from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { signIn, signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
-import { LoaderCircle, LogIn, TriangleAlert } from "lucide-react";
+import { LoaderCircle, Lock, LogIn, Mail, TriangleAlert } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { PasswordInput } from "@/components/shared/password-input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -98,18 +98,25 @@ export function LoginForm({ callbackUrl }: { callbackUrl?: string }) {
 
       <div className="space-y-2">
         <Label htmlFor="email">College email</Label>
-        <Input
-          id="email"
-          type="email"
-          inputMode="email"
-          autoComplete="email"
-          placeholder="you@college.edu"
-          autoFocus
-          disabled={submitting}
-          aria-invalid={errors.email ? true : undefined}
-          aria-describedby={errors.email ? "email-error" : undefined}
-          {...register("email")}
-        />
+        <div className="relative">
+          <Mail
+            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <Input
+            id="email"
+            type="email"
+            inputMode="email"
+            autoComplete="email"
+            placeholder="you@college.edu"
+            autoFocus
+            disabled={submitting}
+            aria-invalid={errors.email ? true : undefined}
+            aria-describedby={errors.email ? "email-error" : undefined}
+            className="h-11 pl-10"
+            {...register("email")}
+          />
+        </div>
         {errors.email && (
           <p id="email-error" className="text-xs text-destructive" role="alert">
             {errors.email.message}
@@ -126,6 +133,8 @@ export function LoginForm({ callbackUrl }: { callbackUrl?: string }) {
           disabled={submitting}
           aria-invalid={errors.password ? true : undefined}
           aria-describedby={errors.password ? "password-error" : undefined}
+          className="h-11"
+          leadingIcon={<Lock className="size-4" />}
           {...register("password")}
         />
         {errors.password && (
@@ -135,15 +144,20 @@ export function LoginForm({ callbackUrl }: { callbackUrl?: string }) {
         )}
       </div>
 
-      <Button type="submit" size="lg" className="w-full" disabled={submitting}>
+      <Button
+        type="submit"
+        size="lg"
+        className="h-12 w-full rounded-xl text-[15px] font-semibold"
+        disabled={submitting}
+      >
         {submitting ? (
           <>
-            <LoaderCircle className="size-4 animate-spin" />
+            <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
             Signing in...
           </>
         ) : (
           <>
-            <LogIn className="size-4" />
+            <LogIn className="size-4" aria-hidden="true" />
             Sign in
           </>
         )}

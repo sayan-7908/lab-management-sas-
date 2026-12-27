@@ -20,6 +20,7 @@ import { EmptyState } from "@/components/shared/empty-state";
 import { PageHeader } from "@/components/shared/page-header";
 import { StatCard } from "@/components/shared/stat-card";
 import { StatusBadge } from "@/components/shared/status-badge";
+import { HeroChip, WelcomeHero } from "@/components/shared/welcome-hero";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,11 +37,18 @@ import {
   formatLanguage,
   getFirstName,
 } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { requireRole } from "@/server/auth/session";
 import { getStudentDashboardOverview } from "@/server/services/student/workspace";
 
 export const metadata: Metadata = {
   title: "Student dashboard",
+};
+
+const DIFFICULTY_BARS: Record<string, string> = {
+  EASY: "from-emerald-500 to-teal-500",
+  MEDIUM: "from-amber-500 to-orange-500",
+  HARD: "from-rose-500 to-red-500",
 };
 
 export default async function StudentDashboardPage() {
@@ -80,58 +88,88 @@ export default async function StudentDashboardPage() {
 
   return (
     <>
-      <PageHeader
+      <WelcomeHero
+        icon={GraduationCap}
+        eyebrow={`${profile.department.code} · ${profile.currentSemester.label}`}
         title={`Welcome back, ${getFirstName(user.name)}`}
         description="Live overview of your practice progress, assignments, labs, and submissions."
+        chips={
+          <>
+            <HeroChip icon={Flame}>
+              {data.stats.currentStreakDays}-day streak
+            </HeroChip>
+            <HeroChip icon={Target}>
+              {data.stats.solvedProblems} solved
+            </HeroChip>
+            <HeroChip icon={ClipboardList}>
+              {data.upcomingDeadlines.length} upcoming deadline
+              {data.upcomingDeadlines.length === 1 ? "" : "s"}
+            </HeroChip>
+          </>
+        }
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button asChild size="sm" variant="outline">
-              <Link href="/student/problems">
-                <Code2 className="size-4" />
-                Problem bank
-              </Link>
-            </Button>
-            <Button asChild size="sm" variant="outline">
-              <Link href="/student/grades">
-                <Award className="size-4" />
-                My grades
-              </Link>
-            </Button>
-            <Button asChild size="sm">
+          <>
+            <Button asChild size="sm" variant="hero" className="h-9 px-3.5">
               <Link href="/student/assignments">
-                <ClipboardList className="size-4" />
+                <ClipboardList aria-hidden="true" />
                 Assignments
               </Link>
             </Button>
-          </div>
+            <Button
+              asChild
+              size="sm"
+              variant="hero-outline"
+              className="h-9 px-3.5"
+            >
+              <Link href="/student/problems">
+                <Code2 aria-hidden="true" />
+                Problem bank
+              </Link>
+            </Button>
+            <Button
+              asChild
+              size="sm"
+              variant="hero-outline"
+              className="h-9 px-3.5"
+            >
+              <Link href="/student/grades">
+                <Award aria-hidden="true" />
+                My grades
+              </Link>
+            </Button>
+          </>
         }
       />
 
-      <div className="space-y-6">
+      <div className="mt-6 space-y-6">
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <StatCard
             label="Solved problems"
             value={data.stats.solvedProblems}
             hint={`${data.problems.total} accessible problems`}
             icon={CircleCheck}
+            tone="success"
           />
           <StatCard
             label="Attempted problems"
             value={data.stats.attemptedProblems}
             hint={`${data.stats.solvedProblems} solved so far`}
             icon={Target}
+            tone="info"
           />
           <StatCard
             label="Submissions"
             value={data.stats.totalSubmissions}
             hint={`${data.stats.acceptedSubmissions} accepted · ${data.stats.acceptanceRate}% acceptance`}
             icon={SquareTerminal}
+            tone="primary"
           />
           <StatCard
             label="Current streak"
             value={`${data.stats.currentStreakDays}d`}
             hint="Consecutive days with an accepted submission"
             icon={Flame}
+            tone="warning"
           />
         </div>
 
@@ -140,7 +178,9 @@ export default async function StudentDashboardPage() {
             <CardHeader className="flex flex-row items-start justify-between gap-4">
               <div className="space-y-1.5">
                 <CardTitle className="flex items-center gap-2">
-                  <CalendarClock className="size-4 text-primary" />
+                  <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                    <CalendarClock className="size-4" aria-hidden="true" />
+                  </span>
                   Upcoming deadlines
                 </CardTitle>
                 <CardDescription>
@@ -160,16 +200,16 @@ export default async function StudentDashboardPage() {
                   description="When your teacher publishes an assignment targeted to your lab and batch, its deadline will appear here."
                 />
               ) : (
-                <div className="divide-y rounded-lg border">
+                <div className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border/70 bg-background/50">
                   {data.upcomingDeadlines.map((assignment) => (
                     <div
                       key={assignment.id}
-                      className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between"
+                      className="group flex flex-col gap-2 p-4 transition-colors hover:bg-muted/40 sm:flex-row sm:items-center sm:justify-between"
                     >
                       <div className="min-w-0 space-y-1">
                         <Link
                           href={`/student/assignments/${assignment.id}`}
-                          className="text-sm font-medium text-foreground hover:underline"
+                          className="text-sm font-semibold text-foreground transition-colors group-hover:text-primary hover:underline"
                         >
                           {assignment.title}
                         </Link>
@@ -201,7 +241,9 @@ export default async function StudentDashboardPage() {
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                <Target className="size-4 text-primary" />
+                <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                  <Target className="size-4" aria-hidden="true" />
+                </span>
                 Difficulty progress
               </CardTitle>
               <CardDescription>
@@ -209,7 +251,7 @@ export default async function StudentDashboardPage() {
                 bank.
               </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4">
+            <CardContent className="space-y-5">
               {data.difficultyProgress.map((entry) => {
                 const percent =
                   entry.attempted > 0
@@ -223,9 +265,20 @@ export default async function StudentDashboardPage() {
                         {entry.solved} solved · {entry.attempted} attempted
                       </span>
                     </div>
-                    <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="mt-2 h-2 overflow-hidden rounded-full bg-muted"
+                      role="progressbar"
+                      aria-label={`${formatDifficulty(entry.difficulty)} solved progress`}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={percent}
+                    >
                       <div
-                        className="h-full rounded-full bg-primary"
+                        className={cn(
+                          "h-full rounded-full bg-linear-to-r transition-all",
+                          DIFFICULTY_BARS[entry.difficulty] ??
+                            "from-indigo-500 to-violet-500",
+                        )}
                         style={{ width: `${percent}%` }}
                       />
                     </div>
@@ -239,7 +292,9 @@ export default async function StudentDashboardPage() {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <Activity className="size-4 text-primary" />
+              <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                <Activity className="size-4" aria-hidden="true" />
+              </span>
               Daily activity
             </CardTitle>
             <CardDescription>
@@ -269,7 +324,7 @@ export default async function StudentDashboardPage() {
                   0,
                 );
                 return (
-                  <div className="space-y-3">
+                  <div className="space-y-4 rounded-xl border border-border/70 bg-background/50 p-4">
                     <div className="flex h-28 items-end gap-1.5">
                       {data.dailyActivity.map((entry) => {
                         const submissionHeight =
@@ -284,10 +339,10 @@ export default async function StudentDashboardPage() {
                               entry.submissions === 1 ? "" : "s"
                             }, ${entry.accepted} accepted`}
                           >
-                            <div className="relative flex h-24 w-full items-end justify-center rounded-sm bg-muted/30">
+                            <div className="relative flex h-24 w-full items-end justify-center rounded-md bg-muted/40 transition-colors group-hover:bg-muted/70">
                               {entry.submissions > 0 && (
                                 <div
-                                  className="w-full rounded-sm bg-primary/70 transition-colors group-hover:bg-primary"
+                                  className="w-full rounded-md bg-linear-to-t from-primary to-violet-400 transition-all group-hover:brightness-110"
                                   style={{
                                     height: `${Math.max(3, submissionHeight)}px`,
                                   }}
@@ -295,7 +350,7 @@ export default async function StudentDashboardPage() {
                               )}
                               {entry.accepted > 0 && (
                                 <div
-                                  className="absolute bottom-0 left-1/2 w-1/2 -translate-x-1/2 rounded-sm bg-emerald-500/80"
+                                  className="absolute bottom-0 left-1/2 w-1/2 -translate-x-1/2 rounded-md bg-linear-to-t from-emerald-600 to-emerald-400"
                                   style={{
                                     height: `${Math.max(3, acceptedHeight)}px`,
                                   }}
@@ -309,14 +364,14 @@ export default async function StudentDashboardPage() {
                         );
                       })}
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground">
                       <div className="flex flex-wrap items-center gap-4">
                         <span className="flex items-center gap-1.5">
-                          <span className="size-2.5 rounded-sm bg-primary/70" />
+                          <span className="size-2.5 rounded-sm bg-linear-to-t from-primary to-violet-400" />
                           Submissions ({totalDailySubmissions})
                         </span>
                         <span className="flex items-center gap-1.5">
-                          <span className="size-2.5 rounded-sm bg-emerald-500/80" />
+                          <span className="size-2.5 rounded-sm bg-linear-to-t from-emerald-600 to-emerald-400" />
                           Accepted ({totalDailyAccepted})
                         </span>
                       </div>
@@ -340,7 +395,9 @@ export default async function StudentDashboardPage() {
             <CardHeader className="flex flex-row items-start justify-between gap-4">
               <div className="space-y-1.5">
                 <CardTitle className="flex items-center gap-2">
-                  <Code2 className="size-4 text-primary" />
+                  <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                    <Code2 className="size-4" aria-hidden="true" />
+                  </span>
                   Practice problems
                 </CardTitle>
                 <CardDescription>
@@ -360,16 +417,16 @@ export default async function StudentDashboardPage() {
                   description="Published public problems and problems attached to your published assignments will appear here."
                 />
               ) : (
-                <div className="divide-y rounded-lg border">
+                <div className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border/70 bg-background/50">
                   {data.problems.items.map((problem) => (
                     <div
                       key={problem.id}
-                      className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between"
+                      className="group flex flex-col gap-2 p-4 transition-colors hover:bg-muted/40 sm:flex-row sm:items-center sm:justify-between"
                     >
                       <div className="min-w-0 space-y-1">
                         <Link
                           href={`/student/problems/${problem.slug}`}
-                          className="text-sm font-medium text-foreground hover:underline"
+                          className="text-sm font-semibold text-foreground transition-colors group-hover:text-primary hover:underline"
                         >
                           {problem.title}
                         </Link>
@@ -401,7 +458,9 @@ export default async function StudentDashboardPage() {
             <CardHeader className="flex flex-row items-start justify-between gap-4">
               <div className="space-y-1.5">
                 <CardTitle className="flex items-center gap-2">
-                  <Activity className="size-4 text-primary" />
+                  <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                    <Activity className="size-4" aria-hidden="true" />
+                  </span>
                   Recent activity
                 </CardTitle>
                 <CardDescription>
@@ -420,17 +479,17 @@ export default async function StudentDashboardPage() {
                   description="Run or submit code in the workspace and your latest activity will appear here."
                 />
               ) : (
-                <div className="divide-y rounded-lg border">
+                <div className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border/70 bg-background/50">
                   {data.recentActivity.map((submission) => (
                     <div
                       key={submission.id}
-                      className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between"
+                      className="group flex flex-col gap-2 p-4 transition-colors hover:bg-muted/40 sm:flex-row sm:items-center sm:justify-between"
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <Link
                             href={`/student/submissions/${submission.id}`}
-                            className="text-sm font-medium text-foreground hover:underline"
+                            className="text-sm font-semibold text-foreground transition-colors group-hover:text-primary hover:underline"
                           >
                             {submission.problem.title}
                           </Link>
@@ -459,7 +518,9 @@ export default async function StudentDashboardPage() {
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                <GraduationCap className="size-4 text-primary" />
+                <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                  <GraduationCap className="size-4" aria-hidden="true" />
+                </span>
                 Academic profile
               </CardTitle>
               <CardDescription>
@@ -503,7 +564,9 @@ export default async function StudentDashboardPage() {
             <CardHeader className="flex flex-row items-start justify-between gap-4">
               <div className="space-y-1.5">
                 <CardTitle className="flex items-center gap-2">
-                  <FlaskConical className="size-4 text-primary" />
+                  <span className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                    <FlaskConical className="size-4" aria-hidden="true" />
+                  </span>
                   Lab enrolment
                 </CardTitle>
                 <CardDescription>
@@ -522,25 +585,27 @@ export default async function StudentDashboardPage() {
                   description="Lab enrolment is managed by the Super Admin. Once you are enrolled in a lab, your lab details and assignments will appear here."
                 />
               ) : (
-                <div className="divide-y rounded-lg border">
+                <div className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border/70 bg-background/50">
                   {data.labs.map((lab) => (
                     <div
                       key={`${lab.id}-${lab.batch.id}`}
-                      className="flex flex-col gap-1 p-3 sm:flex-row sm:items-center sm:justify-between"
+                      className="flex flex-col gap-2 p-4 transition-colors hover:bg-muted/40 sm:flex-row sm:items-center sm:justify-between"
                     >
                       <div>
-                        <p className="text-sm font-medium text-foreground">
+                        <p className="text-sm font-semibold text-foreground">
                           {lab.name}{" "}
-                          <span className="font-mono text-xs text-muted-foreground">
+                          <span className="font-mono text-xs font-medium text-muted-foreground">
                             {lab.code}
                           </span>
                         </p>
-                        <p className="text-xs text-muted-foreground">
+                        <p className="mt-0.5 text-xs text-muted-foreground">
                           {lab.batch.name} ({lab.batch.code}) ·{" "}
                           {lab.academicSession.name} · Room {lab.roomNumber}
                         </p>
                       </div>
-                      <ListChecks className="size-4 text-muted-foreground" />
+                      <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                        <ListChecks className="size-4" aria-hidden="true" />
+                      </span>
                     </div>
                   ))}
                 </div>

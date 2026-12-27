@@ -10,7 +10,7 @@ A lab-centric coding and laboratory management platform for colleges, built with
 - **Brute-force protection:** per-IP and per-email login rate limits (Redis-backed with in-memory fallback), temporary account lockout after five failed attempts, and password-change/reset rate limits.
 - **RBAC:** separate Super Admin, Teacher, and Student shells with role-scoped navigation. Next.js `src/proxy.ts` performs optimistic routing/API guards; layouts and API handlers re-validate against PostgreSQL.
 - **Passwords:** self-service password change, and a Super Admin-only password reset endpoint/UI that returns a one-time temporary password, revokes existing sessions, clears lockouts, and writes an audit entry.
-- **Database:** Prisma schema, initial migration, and PostgreSQL constraints for one active teacher per lab, one active lab per teacher, one active academic session, case-insensitive email uniqueness, and range/sanity checks.
+- **Database:** Prisma schema, initial migration, and PostgreSQL constraints for one active teacher per lab (a teacher may be responsible for multiple labs), one active academic session, case-insensitive email uniqueness, and range/sanity checks.
 - **Live dashboards:** every statistic and list is queried from PostgreSQL; empty states are shown when no records exist.
 - **Operations:** `/api/v1/health` readiness endpoint, structured JSON logging, request IDs, consistent API envelopes/errors, same-origin and JSON content-type checks on mutating APIs, and audit logging.
 - **Quality:** unit tests, integration tests against PostgreSQL/Redis, an end-to-end HTTP smoke test, CI, and Docker Compose/Dockerfile configuration.
@@ -19,17 +19,17 @@ A lab-centric coding and laboratory management platform for colleges, built with
 
 - **Academic setup:** database-backed CRUD for departments, academic sessions (single active session), semesters, batches, and courses with safe in-use deletion checks.
 - **Student and teacher management:** create, edit, activate/deactivate, search, filter, assign department/semester/batch, generated unique IDs, temporary-password onboarding, and profile pages.
-- **Lab management:** create/edit/archive labs with draft and active states, one primary teacher assignment enforced by transactions and partial unique indexes, batch assignment and enrollment management, weekly schedules with overlap prevention, and archived labs kept read-only.
+- **Lab management:** create/edit/archive labs with draft and active states, one responsible teacher per lab enforced by transactions and partial unique indexes (a teacher may cover multiple labs; the earlier one-lab-per-teacher limit was removed by migration `20261227000000_allow_multiple_labs_per_teacher`), batch assignment and enrollment management, weekly schedules with overlap prevention, and archived labs kept read-only.
 - **Announcements and settings:** targeted announcements (all, role, department, lab) with priority and publish/expiry windows; system settings for college name, IANA timezone, and active academic session.
 - **Analytics and exports:** live counts for accounts, academics, labs, enrollments, announcements, department summaries, and lab utilization; CSV exports for students, teachers, and labs with spreadsheet formula-injection neutralization. Admin submission analytics remains an explicit `available: false` placeholder pending the analytics phase; no synthetic metrics are displayed.
 - **Audit and security:** every `/admin/*` page and `/api/v1/admin/*` endpoint requires server-side `SUPER_ADMIN` authorization; mutations enforce same-origin and JSON checks and write audit entries; a read-only audit log page supports search, filters, pagination, and metadata inspection.
 
 ## Phase 3 overview
 
-- **Teacher workspace:** live dashboard with the assigned lab, active students, published/open assignments, question-bank counts, and upcoming deadlines; read-only lab overview, student roster with filters, student detail, and a submissions readiness page that explicitly marks submission review and grading unavailable until Phases 4–5.
+- **Teacher workspace:** live dashboard with the selected assigned lab, active students, published/open assignments, question-bank counts, and upcoming deadlines; a validated lab switcher for teachers assigned to multiple labs; read-only lab overview, student roster with filters, student detail, and a submissions readiness page that explicitly marks submission review and grading unavailable until Phases 4–5.
 - **Assignment management:** create/edit draft assignments with start/deadline, instructions, late policy, and batch targeting; add, update, remove, and reorder questions; publish (validating questions, future deadline, starter templates, visible/hidden tests, and limits), unpublish/archive, and delete drafts. Published/archived assignments, published or archived problems, and problems used in published assignments are locked for teachers.
 - **Question Bank:** lab-scoped coding problems with title, description, input/output format, constraints, Easy/Medium/Hard difficulty, starter templates for Python/C/C++/Java/JavaScript, visible and hidden test cases, ordering, and execution time/memory limits. Problem status transitions enforce readiness, and problems attached to active (draft or published) assignments cannot be archived or deleted by teachers.
-- **Scoping and security:** teacher lab ownership is always resolved from the active `TeacherLabAssignment` (never client-supplied `labId`); cross-lab resources return 404 and missing active labs return 403 `NO_ACTIVE_LAB`; mutations enforce same-origin and JSON checks, Zod validation, and audit logging.
+- **Scoping and security:** teacher lab scope is resolved from active `TeacherLabAssignment` rows plus the `cch_teacher_lab` selected-lab cookie (set only through the teacher-authenticated, same-origin `/api/v1/teacher/lab-context` endpoint and validated against active assignments on every request; stale values fall back deterministically), never from client-supplied `labId`; cross-lab resources return 404 and missing active labs return 403 `NO_ACTIVE_LAB`; mutations enforce same-origin and JSON checks, Zod validation, and audit logging.
 - **Super Admin oversight:** admin assignment and problem-bank pages with live lists, details, and override support. Locked-content overrides require a recorded reason and write audit entries (`ASSIGNMENT_OVERRIDE_UPDATED`, `PROBLEM_OVERRIDE_UPDATED`, and question/test-case override actions); teacher attempts to use overrides are rejected.
 - **Student assignment API:** `/api/v1/student/assignments` lists only published assignments in labs with active enrollment and matching batch targeting; detail responses filter hidden test cases at query time and expose only a hidden-test count. Draft or untargeted assignments return 404. The coding workspace was added in Phase 4.
 
@@ -135,7 +135,7 @@ A lab-centric coding and laboratory management platform for colleges, built with
 
    Open <http://localhost:3000>.
 
-To execute submissions locally outside Compose, run `npm run worker` (loads `.env`; against Redis 5+ and a reachable Judge0 CE instance using `JUDGE0_URL`/`JUDGE0_AUTH_TOKEN`). For a self-contained stack including Judge0 CE and the worker, use `docker compose up -d --build` (see [Docker](#docker)).
+To execute submissions locally outside Compose, keep `npm run judge:local` running in a second terminal alongside the app. It starts a development-only Judge0-compatible runner on loopback (`127.0.0.1:2358`) that executes Python, C, C++, Java, and JavaScript with the locally installed toolchains, then starts the BullMQ judge worker pointed at that runner. The runner is **unsandboxed**, refuses to start in production, and must not be exposed to a network; the worker still requires Redis 5+ configured through `REDIS_URL` (Redis 7+ recommended for BullMQ). You can also start the pieces separately with `npm run judge0:local` and `npm run worker` (against a reachable Judge0 CE instance using `JUDGE0_URL`/`JUDGE0_AUTH_TOKEN`), or use `docker compose up -d --build` for the full self-contained stack including Judge0 CE (see [Docker](#docker)).
 
 ### Alternative without Docker (embedded PostgreSQL fallback)
 
@@ -211,6 +211,8 @@ The seed also creates Phase 2, Phase 3, and Phase 4 demo data: CSE and ECE depar
 |---|---|
 | `npm run dev` | Start Next.js development server |
 | `npm run worker` | Start the BullMQ judge worker locally (loads `.env` via `tsx -r dotenv/config`) |
+| `npm run judge:local` | Start the development-only local code runner plus the judge worker (unsandboxed; requires Redis 5+) |
+| `npm run judge0:local` | Start only the development-only local code runner on `127.0.0.1:2358` |
 | `npm run build` | Production build (standard output; Docker builds set `NEXT_OUTPUT=standalone`) |
 | `npm run start` | Start the production server (`next start`) |
 | `npm run lint` | ESLint |

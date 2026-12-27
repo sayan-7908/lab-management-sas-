@@ -105,14 +105,16 @@ export default async function AdminTeachersPage({
                     "Teacher",
                     "Department",
                     "Designation",
-                    "Active lab",
+                    "Active labs",
                     "Status",
                     "Actions",
                   ]}
                 />
                 <tbody className="divide-y">
                   {result.items.map((teacher) => {
-                    const lab = teacher.labAssignments[0]?.lab;
+                    const labs = teacher.labAssignments.map(
+                      (assignment) => assignment.lab,
+                    );
                     return (
                       <tr key={teacher.id} className="align-top">
                         <td className="px-4 py-3">
@@ -142,16 +144,21 @@ export default async function AdminTeachersPage({
                           {teacher.designation ?? "—"}
                         </td>
                         <td className="px-4 py-3 text-xs">
-                          {lab ? (
-                            <Link
-                              href={`/admin/labs/${lab.id}`}
-                              className="font-medium text-foreground hover:underline"
-                            >
-                              {lab.name}
-                              <span className="mt-0.5 block font-mono text-[11px] text-muted-foreground">
-                                {lab.code}
-                              </span>
-                            </Link>
+                          {labs.length > 0 ? (
+                            <div className="space-y-2">
+                              {labs.map((lab) => (
+                                <Link
+                                  key={lab.id}
+                                  href={`/admin/labs/${lab.id}`}
+                                  className="block font-medium text-foreground hover:underline"
+                                >
+                                  {lab.name}
+                                  <span className="mt-0.5 block font-mono text-[11px] text-muted-foreground">
+                                    {lab.code}
+                                  </span>
+                                </Link>
+                              ))}
+                            </div>
                           ) : (
                             <span className="text-muted-foreground">
                               No active lab

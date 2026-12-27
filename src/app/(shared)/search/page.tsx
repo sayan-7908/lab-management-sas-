@@ -84,7 +84,7 @@ export default async function SearchPage({
           <EmptyState
             icon={Search}
             title="Search across your workspace"
-            description="Results are scoped to your role: administrators see college records, teachers see their assigned lab and shared catalog, and students see their own department, enrolled labs, targeted assignments, and visible problems."
+            description="Results are scoped to your role: administrators see college records, teachers see the selected lab in the switcher and shared catalog, and students see their own department, enrolled labs, targeted assignments, and visible problems."
           />
         )}
         {result && result.total === 0 && (

@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "next dev",
     "worker": "tsx -r dotenv/config src/worker/index.ts",
+    "judge0:local": "tsx scripts/local-judge0.ts",
+    "judge:local": "tsx scripts/local-judge-stack.ts",
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",

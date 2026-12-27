@@ -51,7 +51,7 @@ export default async function AdminTeacherDetailPage({
   ]);
   if (!teacher) notFound();
 
-  const activeAssignment = teacher.labAssignments.find(
+  const activeAssignments = teacher.labAssignments.filter(
     (assignment) => assignment.unassignedAt === null,
   );
   const departmentOptions = departments.map((department) => ({
@@ -108,17 +108,25 @@ export default async function AdminTeacherDetailPage({
                       : "Not provided",
                   },
                   {
-                    label: "Current lab",
-                    value: activeAssignment ? (
-                      <Link
-                        href={`/admin/labs/${activeAssignment.lab.id}`}
-                        className="text-primary hover:underline"
-                      >
-                        {activeAssignment.lab.name} ({activeAssignment.lab.code})
-                      </Link>
-                    ) : (
-                      "No active lab"
-                    ),
+                    label: "Active labs",
+                    value:
+                      activeAssignments.length > 0 ? (
+                        <span className="inline-flex flex-wrap gap-x-2 gap-y-1 sm:justify-end">
+                          {activeAssignments.map((assignment, index) => (
+                            <span key={assignment.id}>
+                              <Link
+                                href={`/admin/labs/${assignment.lab.id}`}
+                                className="text-primary hover:underline"
+                              >
+                                {assignment.lab.name} ({assignment.lab.code})
+                              </Link>
+                              {index < activeAssignments.length - 1 ? "," : ""}
+                            </span>
+                          ))}
+                        </span>
+                      ) : (
+                        "No active lab"
+                      ),
                   },
                   {
                     label: "Last sign-in",
@@ -170,7 +178,8 @@ export default async function AdminTeacherDetailPage({
                 Lab assignment history
               </CardTitle>
               <CardDescription>
-                A teacher can be responsible for at most one active lab at a time.
+                A teacher can be responsible for multiple active labs. Each lab
+                keeps one active responsible teacher at a time.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -231,23 +240,29 @@ export default async function AdminTeacherDetailPage({
                 Account status
               </CardTitle>
               <CardDescription>
-                Deactivating a teacher with an active lab responsibility is
-                blocked until the lab is reassigned.
+                Deactivating a teacher with active lab responsibilities is
+                blocked until those labs are reassigned.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              {activeAssignment && (
+              {activeAssignments.length > 0 && (
                 <Alert variant="info">
                   <AlertDescription>
                     Currently responsible for{" "}
-                    <Link
-                      href={`/admin/labs/${activeAssignment.lab.id}`}
-                      className="font-medium text-foreground underline-offset-4 hover:underline"
-                    >
-                      {activeAssignment.lab.code}
-                    </Link>
-                    . Reassign the lab before deactivating or suspending this
-                    account.
+                    {activeAssignments.map((assignment, index) => (
+                      <span key={assignment.id}>
+                        <Link
+                          href={`/admin/labs/${assignment.lab.id}`}
+                          className="font-medium text-foreground underline-offset-4 hover:underline"
+                        >
+                          {assignment.lab.code}
+                        </Link>
+                        {index < activeAssignments.length - 1 ? ", " : ""}
+                      </span>
+                    ))}
+                    . Reassign{" "}
+                    {activeAssignments.length === 1 ? "the lab" : "those labs"}{" "}
+                    before deactivating or suspending this account.
                   </AlertDescription>
                 </Alert>
               )}

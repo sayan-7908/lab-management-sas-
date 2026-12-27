@@ -157,16 +157,11 @@ async function assertCapacity(
 async function assertAssignableTeacher(
   client: typeof prisma | Prisma.TransactionClient,
   teacherId: string,
-  labId: string,
 ) {
   const teacher = await client.teacher.findUnique({
     where: { id: teacherId },
     include: {
       user: { select: { id: true, name: true, status: true, deletedAt: true } },
-      labAssignments: {
-        where: { unassignedAt: null, labId: { not: labId } },
-        include: { lab: { select: { id: true, code: true, name: true } } },
-      },
     },
   });
   if (!teacher) throw new NotFoundError("Teacher not found.");
@@ -174,13 +169,6 @@ async function assertAssignableTeacher(
     throw new ConflictError(
       "Only an active teacher account can be assigned to a lab.",
       "TEACHER_NOT_ACTIVE",
-    );
-  }
-  const otherAssignment = teacher.labAssignments[0];
-  if (otherAssignment) {
-    throw new ConflictError(
-      `This teacher is already responsible for ${otherAssignment.lab.code} (${otherAssignment.lab.name}). Reassign that lab first.`,
-      "TEACHER_ALREADY_ASSIGNED",
     );
   }
   return teacher;
@@ -220,7 +208,7 @@ export async function createLab(
       );
 
       if (input.teacherId) {
-        const teacher = await assertAssignableTeacher(tx, input.teacherId, lab.id);
+        const teacher = await assertAssignableTeacher(tx, input.teacherId);
         const assignment = await tx.teacherLabAssignment.create({
           data: {
             labId: lab.id,
@@ -367,7 +355,7 @@ export async function assignLabTeacher(
           );
         }
 
-        const teacher = await assertAssignableTeacher(tx, input.teacherId, labId);
+        const teacher = await assertAssignableTeacher(tx, input.teacherId);
         const current = lab.teacherAssignments[0];
         if (current?.teacherId === teacher.id) {
           return { assignmentId: current.id, changed: false };
@@ -424,7 +412,7 @@ export async function assignLabTeacher(
   } catch (error) {
     rethrowPrismaError(
       error,
-      "This lab or teacher already has an active assignment.",
+      "This lab already has an active teacher assignment.",
     );
   }
 }

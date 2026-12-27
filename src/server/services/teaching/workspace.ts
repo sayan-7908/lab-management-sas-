@@ -65,7 +65,7 @@ export interface TeacherWorkspaceOverview {
 }
 
 const SUBMISSIONS_NOTE =
-  "Live metrics calculated from submissions, accepted question credit, and grading records in your assigned lab.";
+  "Live metrics calculated from submissions, accepted question credit, and grading records in your selected lab.";
 
 export async function getTeacherWorkspaceOverview(
   userId: string,

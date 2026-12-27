@@ -43,7 +43,7 @@ export default async function TeacherLabPage() {
       <>
         <PageHeader
           title="My Lab"
-          description="Your lab details, batches, enrollments, and weekly schedule."
+          description="Your selected lab details, batches, enrollments, and weekly schedule."
         />
         <NoActiveLabNotice />
       </>

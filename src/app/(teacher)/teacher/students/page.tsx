@@ -58,7 +58,7 @@ export default async function TeacherStudentsPage({
       <>
         <PageHeader
           title="Students"
-          description="Students enrolled in your assigned lab."
+          description="Students enrolled in your selected lab."
         />
         <NoActiveLabNotice />
       </>
@@ -129,7 +129,7 @@ export default async function TeacherStudentsPage({
             description={
               query.q || query.status || query.batchId
                 ? "No enrolled student matches the current filters. Try clearing them."
-                : "No students are enrolled in your lab yet. The Super Admin manages lab enrollments."
+                : "No students are enrolled in your selected lab yet. The Super Admin manages lab enrollments."
             }
           />
         ) : (

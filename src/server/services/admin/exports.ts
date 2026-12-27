@@ -175,7 +175,7 @@ export async function exportTeachersCsv(
       department: { select: { code: true, name: true } },
       labAssignments: {
         where: { unassignedAt: null },
-        take: 1,
+        orderBy: { lab: { code: "asc" } },
         select: { lab: { select: { code: true, name: true, status: true } } },
       },
     },
@@ -192,14 +192,14 @@ export async function exportTeachersCsv(
       "Department",
       "Designation",
       "Joining Date",
-      "Active Lab Code",
-      "Active Lab",
-      "Active Lab Status",
+      "Active Lab Codes",
+      "Active Labs",
+      "Active Lab Statuses",
       "Last Sign-in",
       "Created At",
     ],
     teachers.map((teacher) => {
-      const lab = teacher.labAssignments[0]?.lab;
+      const labs = teacher.labAssignments.map((assignment) => assignment.lab);
       return [
         teacher.teacherId,
         teacher.user.name,
@@ -210,9 +210,9 @@ export async function exportTeachersCsv(
         teacher.department.name,
         teacher.designation ?? "",
         isoDate(teacher.joiningDate),
-        lab?.code ?? "",
-        lab?.name ?? "",
-        lab?.status ?? "",
+        labs.map((lab) => lab.code).join("; "),
+        labs.map((lab) => lab.name).join("; "),
+        labs.map((lab) => lab.status).join("; "),
         isoDateTime(teacher.user.lastLoginAt),
         isoDateTime(teacher.createdAt),
       ];

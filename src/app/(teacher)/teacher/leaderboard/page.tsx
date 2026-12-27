@@ -55,7 +55,7 @@ export default async function TeacherLeaderboardPage({
         <>
           <PageHeader
             title="Leaderboard"
-            description="Lab and college leaderboards for your assigned lab."
+            description="Lab and college leaderboards for your selected lab."
           />
           <NoActiveLabNotice />
         </>

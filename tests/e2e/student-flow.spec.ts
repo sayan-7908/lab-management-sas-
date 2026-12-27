@@ -14,7 +14,7 @@ const SOLUTION = [
 async function replaceEditorCode(page: Page, code: string): Promise<void> {
   const editor = page.locator(".monaco-editor").first();
   await expect(editor).toBeVisible({ timeout: 30_000 });
-  await page.locator(".monaco-editor textarea").first().focus();
+  await editor.locator(".view-lines").click({ position: { x: 120, y: 20 } });
   await page.keyboard.press("Control+A");
   await page.keyboard.insertText(code);
   // Let Monaco propagate the change to React state before submitting.

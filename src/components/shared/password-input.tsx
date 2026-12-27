@@ -8,15 +8,26 @@ import { cn } from "@/lib/utils";
 
 export function PasswordInput({
   className,
+  leadingIcon,
   ...props
-}: Omit<React.ComponentProps<typeof Input>, "type">) {
+}: Omit<React.ComponentProps<typeof Input>, "type"> & {
+  leadingIcon?: React.ReactNode;
+}) {
   const [visible, setVisible] = React.useState(false);
 
   return (
     <div className="relative">
+      {leadingIcon && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground"
+        >
+          {leadingIcon}
+        </span>
+      )}
       <Input
         type={visible ? "text" : "password"}
-        className={cn("pr-10", className)}
+        className={cn("pr-10", leadingIcon && "pl-10", className)}
         {...props}
       />
       <Button
@@ -29,7 +40,11 @@ export function PasswordInput({
         aria-pressed={visible}
         tabIndex={-1}
       >
-        {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+        {visible ? (
+          <EyeOff className="size-4" aria-hidden="true" />
+        ) : (
+          <Eye className="size-4" aria-hidden="true" />
+        )}
       </Button>
     </div>
   );

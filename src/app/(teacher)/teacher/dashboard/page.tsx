@@ -16,9 +16,9 @@ import { TableHead, TableShell } from "@/components/admin/list-controls";
 import { NoActiveLabNotice } from "@/components/teaching/teacher-no-lab";
 import { DetailList } from "@/components/shared/detail-list";
 import { EmptyState } from "@/components/shared/empty-state";
-import { PageHeader } from "@/components/shared/page-header";
 import { StatCard } from "@/components/shared/stat-card";
 import { StatusBadge } from "@/components/shared/status-badge";
+import { HeroChip, WelcomeHero } from "@/components/shared/welcome-hero";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,6 +30,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { formatDateTime, formatDifficulty, getFirstName } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { requireRole } from "@/server/auth/session";
 import { getTeacherWorkspaceOverview } from "@/server/services/teaching/workspace";
 
@@ -41,30 +42,79 @@ export default async function TeacherDashboardPage() {
   const user = await requireRole("TEACHER");
   const data = await getTeacherWorkspaceOverview(user.id);
 
+  const labStatusLabel = data.assignment
+    ? data.assignment.lab.status.charAt(0) +
+      data.assignment.lab.status.slice(1).toLowerCase()
+    : null;
+
   return (
     <>
-      <PageHeader
+      <WelcomeHero
+        icon={FlaskConical}
+        eyebrow="Teaching workspace"
         title={`Welcome back, ${getFirstName(user.name)}`}
-        description="Live overview of your lab, assignments, question bank, and upcoming deadlines."
-        actions={
-          data.assignment && (
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="outline" className="font-mono">
+        description="Live overview of your selected lab, assignments, question bank, and upcoming deadlines."
+        chips={
+          data.assignment ? (
+            <>
+              <HeroChip icon={FlaskConical}>
+                {data.assignment.lab.name}
+              </HeroChip>
+              <Badge variant="hero" className="font-mono">
                 {data.assignment.lab.code}
               </Badge>
-              <StatusBadge status={data.assignment.lab.status} />
-            </div>
-          )
+              <Badge variant="hero" className="gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "size-1.5 rounded-full",
+                    data.assignment.lab.status === "ACTIVE"
+                      ? "bg-emerald-300"
+                      : "bg-amber-300",
+                  )}
+                />
+                {labStatusLabel}
+              </Badge>
+              <HeroChip icon={Users}>
+                {data.counts.activeStudents} active students
+              </HeroChip>
+            </>
+          ) : undefined
+        }
+        actions={
+          data.assignment ? (
+            <>
+              <Button asChild size="sm" variant="hero" className="h-9 px-3.5">
+                <Link href="/teacher/lab">Open My Lab</Link>
+              </Button>
+              <Button
+                asChild
+                size="sm"
+                variant="hero-outline"
+                className="h-9 px-3.5"
+              >
+                <Link href="/teacher/assignments">Assignments</Link>
+              </Button>
+              <Button
+                asChild
+                size="sm"
+                variant="hero-outline"
+                className="h-9 px-3.5"
+              >
+                <Link href="/teacher/grades">Gradebook</Link>
+              </Button>
+            </>
+          ) : undefined
         }
       />
 
       {!data.assignment || !data.labId ? (
-        <div className="space-y-6">
+        <div className="mt-6 space-y-6">
           <NoActiveLabNotice />
           <FacultyProfileCard profile={data.profile} />
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className="mt-6 space-y-6">
           {data.assignment.lab.status !== "ACTIVE" && (
             <Alert variant="warning">
               <AlertDescription>
@@ -81,24 +131,28 @@ export default async function TeacherDashboardPage() {
               value={data.counts.activeStudents}
               hint={`${data.counts.totalEnrollments} total enrollment records in this lab`}
               icon={Users}
+              tone="info"
             />
             <StatCard
               label="Published assignments"
               value={data.counts.publishedAssignments}
               hint={`${data.counts.draftAssignments} draft · ${data.counts.archivedAssignments} archived`}
               icon={ClipboardList}
+              tone="primary"
             />
             <StatCard
               label="Open assignments"
               value={data.counts.activeAssignments}
               hint="Published assignments with a future deadline"
               icon={CalendarClock}
+              tone="success"
             />
             <StatCard
               label="Question bank"
               value={data.counts.problemBank}
               hint={`${data.counts.publishedProblems} published · ${data.counts.draftProblems} draft`}
               icon={LibraryBig}
+              tone="warning"
             />
           </div>
 
@@ -108,10 +162,11 @@ export default async function TeacherDashboardPage() {
                 <div className="space-y-1.5">
                   <CardTitle className="flex items-center gap-2">
                     <FlaskConical className="size-4 text-primary" />
-                    Your assigned lab
+                    Your selected lab
                   </CardTitle>
                   <CardDescription>
-                    Each teacher is responsible for at most one active lab.
+                    Use the lab switcher to move between your assigned labs. Each
+                    lab has one active responsible teacher.
                   </CardDescription>
                 </div>
                 <Button asChild size="sm" variant="outline">
@@ -175,7 +230,7 @@ export default async function TeacherDashboardPage() {
                     Upcoming deadlines
                   </CardTitle>
                   <CardDescription>
-                    Published assignments for your lab with a future deadline.
+                    Published assignments for your selected lab with a future deadline.
                   </CardDescription>
                 </div>
                 <Button asChild size="sm" variant="outline">
@@ -240,7 +295,7 @@ export default async function TeacherDashboardPage() {
                     Recent assignments
                   </CardTitle>
                   <CardDescription>
-                    The most recently updated assignments in your lab.
+                    The most recently updated assignments in your selected lab.
                   </CardDescription>
                 </div>
               </CardHeader>
@@ -258,16 +313,16 @@ export default async function TeacherDashboardPage() {
                     className="py-6"
                   />
                 ) : (
-                  <div className="divide-y rounded-lg border">
+                  <div className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border/70 bg-background/50">
                     {data.recentAssignments.map((assignment) => (
                       <div
                         key={assignment.id}
-                        className="flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:justify-between"
+                        className="group flex flex-col gap-2 p-4 transition-colors hover:bg-muted/40 sm:flex-row sm:items-center sm:justify-between"
                       >
                         <div className="min-w-0">
                           <Link
                             href={`/teacher/assignments/${assignment.id}`}
-                            className="text-sm font-medium text-foreground hover:underline"
+                            className="text-sm font-semibold text-foreground transition-colors group-hover:text-primary hover:underline"
                           >
                             {assignment.title}
                           </Link>
@@ -299,7 +354,7 @@ export default async function TeacherDashboardPage() {
                     Recent question bank activity
                   </CardTitle>
                   <CardDescription>
-                    Recently updated coding problems in your lab.
+                    Recently updated coding problems in your selected lab.
                   </CardDescription>
                 </div>
                 <Button asChild size="sm" variant="outline">
@@ -320,16 +375,16 @@ export default async function TeacherDashboardPage() {
                     className="py-6"
                   />
                 ) : (
-                  <div className="divide-y rounded-lg border">
+                  <div className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border/70 bg-background/50">
                     {data.recentProblems.map((problem) => (
                       <div
                         key={problem.id}
-                        className="flex items-center justify-between gap-3 p-4"
+                        className="group flex items-center justify-between gap-3 p-4 transition-colors hover:bg-muted/40"
                       >
                         <div className="min-w-0">
                           <Link
                             href={`/teacher/problems/${problem.id}`}
-                            className="text-sm font-medium text-foreground hover:underline"
+                            className="text-sm font-semibold text-foreground transition-colors group-hover:text-primary hover:underline"
                           >
                             {problem.title}
                           </Link>
@@ -354,7 +409,7 @@ export default async function TeacherDashboardPage() {
                 </CardTitle>
                 <CardDescription>
                   Live submission review, evaluation backlog, completion, and
-                  performance for your assigned lab.
+                  performance for your selected lab.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -468,11 +523,11 @@ function FacultyProfileCard({
 
 function LiveMetric({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-lg border bg-muted/20 px-3 py-2.5">
-      <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+    <div className="rounded-xl border border-border/70 bg-muted/30 px-3.5 py-3">
+      <p className="text-[11px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">
         {label}
       </p>
-      <p className="mt-1 text-sm font-medium text-foreground tabular-nums">
+      <p className="mt-1 text-lg font-semibold tracking-tight text-foreground tabular-nums">
         {value}
       </p>
     </div>

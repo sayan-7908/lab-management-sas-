@@ -42,7 +42,7 @@ export default async function TeacherProblemsPage({
       <>
         <PageHeader
           title="Question Bank"
-          description="Reusable coding problems for your lab assignments."
+          description="Reusable coding problems for your selected lab assignments."
         />
         <NoActiveLabNotice />
       </>

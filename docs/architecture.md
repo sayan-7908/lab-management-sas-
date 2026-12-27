@@ -16,9 +16,9 @@ College Code Hub will be a full-stack, lab-centric coding and laboratory managem
 
 The most important invariants are:
 
-1. A physical lab has exactly **one primary teacher**, and a teacher can be primary for **at most one lab**.
+1. A physical lab has exactly **one primary teacher**, and a teacher can be primary for **one or more labs**.
 2. Departments, batches, semesters, and labs are independent entities.
-3. Teachers only access their own lab and its students.
+3. Teachers only access the lab currently selected from their actively assigned labs, and its students.
 4. Students only access their own submissions, their enrolled labs, and permitted assignments.
 5. Hidden test cases are never sent to the browser.
 6. Student code is never executed on the application server.
@@ -192,17 +192,15 @@ A **department** is academic. A **lab** is physical. They are not the same entit
 - A batch can be linked to a lab through `LabBatch`; this creates or updates student enrollments.
 - A student may be enrolled in more than one lab, but each assignment is owned by exactly one lab.
 
-### One teacher per lab
+### One teacher per lab; multiple labs per teacher
 
 `TeacherLabAssignment` is the canonical link between a teacher and a lab:
 
-- PostgreSQL partial unique indexes enforce:
-  - at most one active assignment per lab;
-  - at most one active assignment per teacher.
+- A PostgreSQL partial unique index enforces at most one active assignment per lab. The former at-most-one-active-assignment-per-teacher index was dropped by migration `20261227000000_allow_multiple_labs_per_teacher`, so a teacher may be responsible for multiple active labs.
 - A lab in `ACTIVE` status must have exactly one active teacher assignment. This is enforced transactionally when a lab is activated and covered by integration tests.
 - A lab can exist in `DRAFT` while the super admin is setting it up, but it is not visible to students or usable for assignments.
-- Changing a lab teacher closes the old assignment (`unassignedAt`) and creates a new one in one transaction.
-- Teacher lab access is always derived from the active assignment, never from a client-supplied `labId`.
+- Changing a lab teacher closes that lab's old assignment (`unassignedAt`) and creates a new one in one transaction; the teachers' other active lab assignments are unaffected.
+- Teacher lab access is derived from active assignments plus the validated selected-lab cookie (`cch_teacher_lab`). The cookie is only a selection hint, set through the teacher-authenticated, same-origin `/api/v1/teacher/lab-context` endpoint; it is validated against active assignments on every request, stale values fall back deterministically (`assignedAt desc`, `lab.code asc`, `id asc`), and client-supplied `labId` values never grant access. The switcher lists only the teacher's actively assigned labs.
 
 ### Assignment ownership
 
@@ -212,7 +210,7 @@ Every assignment has:
 - `createdById` — the user who created it.
 - Optional batch targeting through `AssignmentBatch`.
 
-Teachers can manage assignments for their own lab only. Super admins can manage any lab and can override/extend assignments. All overrides are audited.
+Teachers can manage assignments for their selected assigned lab only; cross-lab IDs return 404. Super admins can manage any lab and can override/extend assignments. All overrides are audited.
 
 Phase 3 implementation details:
 

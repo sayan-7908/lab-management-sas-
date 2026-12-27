@@ -24,10 +24,16 @@ export interface TeacherOption {
   designation: string | null;
   user: { name: string; email: string };
   department: { code: string; name: string };
+  labAssignments?: Array<{
+    lab: { id: string; code: string; name: string; status: string };
+  }>;
 }
 
 function teacherOptionLabel(teacher: TeacherOption): string {
-  return `${teacher.user.name} (${teacher.teacherId}) — ${teacher.department.code}`;
+  const currentLabs = teacher.labAssignments?.map((entry) => entry.lab.code) ?? [];
+  const labSuffix =
+    currentLabs.length > 0 ? ` · Assigned labs: ${currentLabs.join(", ")}` : "";
+  return `${teacher.user.name} (${teacher.teacherId}) — ${teacher.department.code}${labSuffix}`;
 }
 
 export function LabCreateForm({ teachers }: { teachers: TeacherOption[] }) {
@@ -157,7 +163,7 @@ export function LabCreateForm({ teachers }: { teachers: TeacherOption[] }) {
             required={status === "ACTIVE"}
             hint={
               status === "ACTIVE"
-                ? "Required for active labs. Only active teachers without an active lab are listed."
+                ? "Required for active labs. Active teachers can be assigned to multiple labs."
                 : "Optional while the lab is a draft."
             }
           >
@@ -378,9 +384,8 @@ export function LabTeacherForm({
     return (
       <Alert variant={currentTeacherName ? "info" : "warning"}>
         <AlertDescription>
-          {currentTeacherName
-            ? "No other active teacher is available without an active lab assignment. Reassign another lab first, or create a teacher account."
-            : "No active teacher is available without an active lab assignment. Create or activate a teacher account first."}
+          No active teacher accounts are available. Create or activate a teacher
+          account first.
         </AlertDescription>
       </Alert>
     );
@@ -401,7 +406,7 @@ export function LabTeacherForm({
         label={currentTeacherName ? "New responsible teacher" : "Responsible teacher"}
         htmlFor="lab-teacher-select"
         required
-        hint="A teacher can be assigned to only one active lab. Reassigning ends the previous assignment."
+        hint="Reassigning ends this lab's current assignment and keeps it in history. The teacher's other lab assignments are not affected."
       >
         <Select id="lab-teacher-select" name="teacherId" required defaultValue="">
           <option value="" disabled>

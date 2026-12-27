@@ -113,7 +113,7 @@ describe("admin lab management services", () => {
     await resetDatabase();
   });
 
-  it("enforces one active teacher per lab and one active lab per teacher with history", async () => {
+  it("enforces one active teacher per lab while allowing a teacher to cover multiple labs with history", async () => {
     const context = await adminContext();
     const { department } = await createReferenceData();
     const teacherOne = await createTeacherRecord(
@@ -171,7 +171,27 @@ describe("admin lab management services", () => {
     expect(detail?.teacherAssignments).toHaveLength(1);
     expect(detail?.teacherAssignments[0]?.teacher.id).toBe(teacherOne.id);
 
-    // Reassign lab one to teacher two; the previous assignment is preserved as history.
+    // A teacher can be assigned to a second active lab at creation time.
+    const extraLab = await createLab(
+      labCreateSchema.parse({
+        code: "LAB-EXTRA",
+        name: "Extra Lab",
+        roomNumber: "A-106",
+        capacity: 25,
+        status: "ACTIVE",
+        teacherId: teacherOne.id,
+      }),
+      context,
+    );
+    expect(extraLab.status).toBe("ACTIVE");
+    expect(
+      await prisma.teacherLabAssignment.count({
+        where: { teacherId: teacherOne.id, unassignedAt: null },
+      }),
+    ).toBe(2);
+
+    // Reassign lab one to teacher two; the previous assignment is preserved as
+    // history and teacher one's assignment for the extra lab is unaffected.
     const reassigned = await assignLabTeacher(
       labOne.id,
       labTeacherAssignSchema.parse({
@@ -191,24 +211,84 @@ describe("admin lab management services", () => {
       teacherId: teacherOne.id,
       reason: "Department rotation",
     });
+    expect(
+      await prisma.teacherLabAssignment.findFirst({
+        where: { labId: extraLab.id, teacherId: teacherOne.id, unassignedAt: null },
+      }),
+    ).not.toBeNull();
 
-    // Teacher one is now free, so assigning their lab succeeds.
+    // Reassigning the same teacher to the same lab is idempotent.
+    const idempotent = await assignLabTeacher(
+      labOne.id,
+      labTeacherAssignSchema.parse({ teacherId: teacherTwo.id }),
+      context,
+    );
+    expect(idempotent).toEqual({
+      assignmentId: reassigned.assignmentId,
+      changed: false,
+    });
+
+    // A teacher already responsible for one lab can be assigned to another
+    // lab through the dedicated assignment path.
     await assignLabTeacher(
       draft.id,
       labTeacherAssignSchema.parse({ teacherId: teacherOne.id }),
       context,
     );
+    expect(
+      await prisma.teacherLabAssignment.count({
+        where: { teacherId: teacherOne.id, unassignedAt: null },
+      }),
+    ).toBe(2);
 
-    await expectAppError(
-      assignLabTeacher(
-        draft.id,
-        labTeacherAssignSchema.parse({ teacherId: teacherTwo.id }),
-        context,
-      ),
-      { statusCode: 409, code: "TEACHER_ALREADY_ASSIGNED" },
+    // Replacing the teacher on a lab only ends that lab's active assignment.
+    await assignLabTeacher(
+      draft.id,
+      labTeacherAssignSchema.parse({ teacherId: teacherTwo.id }),
+      context,
     );
+    expect(
+      await prisma.teacherLabAssignment.count({
+        where: { teacherId: teacherOne.id, unassignedAt: null },
+      }),
+    ).toBe(1);
+    expect(
+      await prisma.teacherLabAssignment.count({
+        where: { teacherId: teacherTwo.id, unassignedAt: null },
+      }),
+    ).toBe(2);
 
-    // Creating an active lab with an already-assigned teacher rolls back cleanly.
+    // Creating an active lab with a teacher who already covers other labs works.
+    const sharedLab = await createLab(
+      labCreateSchema.parse({
+        code: "LAB-SHARED",
+        name: "Shared Teacher Lab",
+        roomNumber: "A-107",
+        capacity: 20,
+        status: "ACTIVE",
+        teacherId: teacherTwo.id,
+      }),
+      context,
+    );
+    expect(sharedLab.status).toBe("ACTIVE");
+    expect(
+      await prisma.teacherLabAssignment.count({
+        where: { teacherId: teacherTwo.id, unassignedAt: null },
+      }),
+    ).toBe(3);
+
+    // Creating an active lab with an inactive teacher rolls back cleanly.
+    const inactiveTeacher = (
+      await createTeacher(
+        teacherCreateSchema.parse({
+          name: "Inactive Teacher",
+          email: "inactive-teacher@example.com",
+          departmentId: department.id,
+          status: "INACTIVE",
+        }),
+        context,
+      )
+    ).teacher;
     const labCountBefore = await prisma.lab.count();
     await expectAppError(
       createLab(
@@ -218,15 +298,24 @@ describe("admin lab management services", () => {
           roomNumber: "A-104",
           capacity: 20,
           status: "ACTIVE",
-          teacherId: teacherTwo.id,
+          teacherId: inactiveTeacher.id,
         }),
         context,
       ),
-      { statusCode: 409, code: "TEACHER_ALREADY_ASSIGNED" },
+      { statusCode: 409, code: "TEACHER_NOT_ACTIVE" },
     );
     expect(await prisma.lab.count()).toBe(labCountBefore);
+    await expectAppError(
+      assignLabTeacher(
+        draft.id,
+        labTeacherAssignSchema.parse({ teacherId: inactiveTeacher.id }),
+        context,
+      ),
+      { statusCode: 409, code: "TEACHER_NOT_ACTIVE" },
+    );
 
-    // Archiving unassigns the responsible teacher and frees both records.
+    // Archiving unassigns only this lab's responsible teacher and preserves
+    // that teacher's other active lab responsibilities.
     const archived = await updateLab(
       labOne.id,
       labUpdateSchema.parse({ status: "ARCHIVED" }),
@@ -238,6 +327,11 @@ describe("admin lab management services", () => {
         where: { labId: labOne.id, unassignedAt: null },
       }),
     ).toBe(0);
+    expect(
+      await prisma.teacherLabAssignment.count({
+        where: { teacherId: teacherTwo.id, unassignedAt: null },
+      }),
+    ).toBe(2);
 
     await expectAppError(
       assignLabTeacher(
@@ -273,6 +367,11 @@ describe("admin lab management services", () => {
     expect(
       await prisma.teacherLabAssignment.count({
         where: { teacherId: teacherTwo.id, unassignedAt: null },
+      }),
+    ).toBe(3);
+    expect(
+      await prisma.teacherLabAssignment.count({
+        where: { teacherId: teacherOne.id, unassignedAt: null },
       }),
     ).toBe(1);
 

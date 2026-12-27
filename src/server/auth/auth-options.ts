@@ -6,19 +6,9 @@ import { authenticateCredentials } from "@/server/auth/authorize";
 import { writeAuditLog } from "@/server/audit/audit";
 import { logger as appLogger } from "@/server/observability/logger";
 import { getClientIp, getUserAgent } from "@/server/api/request";
+import { usesSecureCookies } from "@/server/auth/cookie-policy";
 
-/**
- * Secure cookies are enforced whenever the public application URL is HTTPS.
- * Production environment validation rejects non-HTTPS NEXTAUTH_URL values
- * (except an explicit loopback-only local verification flag).
- */
-export function usesSecureCookies(nextAuthUrl: string): boolean {
-  try {
-    return new URL(nextAuthUrl).protocol === "https:";
-  } catch {
-    return false;
-  }
-}
+export { usesSecureCookies } from "@/server/auth/cookie-policy";
 
 /**
  * Builds the Auth.js configuration. Kept as a function so environment

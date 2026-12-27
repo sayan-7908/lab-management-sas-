@@ -309,7 +309,7 @@ model Lab {
 /// Canonical teacher-to-lab assignment history.
 /// PostgreSQL partial unique indexes (see migration SQL) enforce:
 /// - at most one active assignment per lab
-/// - at most one active assignment per teacher
+/// A teacher may hold active assignments for multiple labs.
 /// An ACTIVE lab must have exactly one active assignment, enforced transactionally
 /// by the domain service when labs are activated.
 model TeacherLabAssignment {

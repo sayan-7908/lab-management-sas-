@@ -31,7 +31,7 @@ export default async function TeacherNewAssignmentPage() {
         <BackLink href="/teacher/assignments" label="Back to assignments" />
         <PageHeader
           title="Create assignment"
-          description="Create a coding assignment for your assigned lab."
+          description="Create a coding assignment for your selected lab."
         />
         <NoActiveLabNotice />
       </>

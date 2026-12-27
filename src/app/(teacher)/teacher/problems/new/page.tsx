@@ -30,7 +30,7 @@ export default async function TeacherNewProblemPage() {
         <BackLink href="/teacher/problems" label="Back to question bank" />
         <PageHeader
           title="New problem"
-          description="Add a reusable coding problem to your lab question bank."
+          description="Add a reusable coding problem to your selected lab question bank."
         />
         <NoActiveLabNotice />
       </>
@@ -55,7 +55,7 @@ export default async function TeacherNewProblemPage() {
       <BackLink href="/teacher/problems" label="Back to question bank" />
       <PageHeader
         title="New problem"
-        description={`Create a coding problem in ${scope.lab.name} (${scope.lab.code}). It starts as a private draft in your lab question bank.`}
+        description={`Create a coding problem in ${scope.lab.name} (${scope.lab.code}). It starts as a private draft in your selected lab question bank.`}
       />
       <Card className="max-w-3xl">
         <CardHeader>

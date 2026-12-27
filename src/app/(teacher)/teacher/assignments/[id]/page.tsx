@@ -51,7 +51,7 @@ export default async function TeacherAssignmentDetailPage({
       return (
         <>
           <BackLink href="/teacher/assignments" label="Back to assignments" />
-          <PageHeader title="Assignment detail" description="Assignment in your lab." />
+          <PageHeader title="Assignment detail" description="Assignment in your selected lab." />
           <NoActiveLabNotice />
         </>
       );

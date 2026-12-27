@@ -68,6 +68,7 @@ export default async function StudentProblemsPage({
   return (
     <>
       <PageHeader
+        eyebrow="Practice"
         title="Problems"
         description="Solve public practice problems and questions attached to your published assignments."
       />
@@ -124,17 +125,24 @@ export default async function StudentProblemsPage({
               />
               <tbody className="divide-y">
                 {result.items.map((problem) => (
-                  <tr key={problem.id} className="align-top">
-                    <td className="px-4 py-3">
-                      <Link
-                        href={`/student/problems/${problem.slug}`}
-                        className="text-sm font-medium text-foreground hover:underline"
-                      >
-                        {problem.title}
-                      </Link>
-                      <p className="mt-1 max-w-sm truncate text-xs text-muted-foreground">
-                        {problem.description}
-                      </p>
+                  <tr key={problem.id} className="group align-top">
+                    <td className="px-4 py-4">
+                      <div className="flex items-start gap-3">
+                        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
+                          <Code2 className="size-4" aria-hidden="true" />
+                        </span>
+                        <div className="min-w-0">
+                          <Link
+                            href={`/student/problems/${problem.slug}`}
+                            className="text-sm font-semibold text-foreground transition-colors group-hover:text-primary hover:underline"
+                          >
+                            {problem.title}
+                          </Link>
+                          <p className="mt-1 max-w-sm truncate text-xs text-muted-foreground">
+                            {problem.description}
+                          </p>
+                        </div>
+                      </div>
                     </td>
                     <td className="px-4 py-3">
                       <StatusBadge status={problem.difficulty} />
@@ -175,7 +183,7 @@ export default async function StudentProblemsPage({
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-4 py-4">
                       <Button asChild size="sm" variant="outline">
                         <Link href={`/student/problems/${problem.slug}`}>
                           Open workspace

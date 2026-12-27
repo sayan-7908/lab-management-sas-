@@ -331,10 +331,7 @@ async function main(): Promise<void> {
     await prisma.$transaction(async (tx) => {
       const now = new Date();
       await tx.teacherLabAssignment.updateMany({
-        where: {
-          unassignedAt: null,
-          OR: [{ labId: lab.id }, { teacherId: teacher.id }],
-        },
+        where: { labId: lab.id, unassignedAt: null },
         data: { unassignedAt: now, reason: "Reassigned by seed" },
       });
       await tx.teacherLabAssignment.create({
@@ -349,8 +346,8 @@ async function main(): Promise<void> {
     });
   }
 
-  // A second lab demonstrates the draft lifecycle without adding a second
-  // active assignment; the single active lab remains LAB-PROG-1.
+  // A second lab demonstrates the draft lifecycle without a teacher
+  // assignment; the seeded active assignment remains LAB-PROG-1.
   await prisma.lab.upsert({
     where: { code: "LAB-NET-1" },
     update: {

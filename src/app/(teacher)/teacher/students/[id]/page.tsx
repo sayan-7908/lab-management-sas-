@@ -50,7 +50,7 @@ export default async function TeacherStudentDetailPage({
       return (
         <>
           <BackLink href="/teacher/students" label="Back to students" />
-          <PageHeader title="Student detail" description="Student enrolled in your lab." />
+          <PageHeader title="Student detail" description="Student enrolled in your selected lab." />
           <NoActiveLabNotice />
         </>
       );
@@ -67,7 +67,7 @@ export default async function TeacherStudentDetailPage({
       <BackLink href="/teacher/students" label="Back to students" />
       <PageHeader
         title={student.user.name}
-        description={`Read-only student record scoped to your assigned lab (${student.studentId}).`}
+        description={`Read-only student record scoped to your selected lab (${student.studentId}).`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline" className="font-mono">
@@ -129,7 +129,7 @@ export default async function TeacherStudentDetailPage({
                 Targeted published assignments
               </CardTitle>
               <CardDescription>
-                Published assignments in your lab that target this student&apos;s
+                Published assignments in your selected lab that target this student&apos;s
                 batches or the whole lab.
               </CardDescription>
             </CardHeader>

@@ -65,7 +65,7 @@ export default async function TeacherAnalyticsPage({
         <>
           <PageHeader
             title="Analytics"
-            description="DB-backed performance analytics for your assigned lab."
+            description="DB-backed performance analytics for your selected lab."
           />
           <NoActiveLabNotice />
         </>
@@ -317,7 +317,7 @@ export default async function TeacherAnalyticsPage({
           <EmptyState
             icon={ChartColumn}
             title="No assignments to analyse yet"
-            description="Publish or archive an assignment for your lab to see live analytics here."
+            description="Publish or archive an assignment for your selected lab to see live analytics here."
           />
         ) : (
           <>

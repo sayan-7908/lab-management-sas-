@@ -1,5 +1,6 @@
 import type { LabStatus } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
+import { resolveTeacherLabScope } from "@/server/services/teaching/shared";
 
 export interface AdminDashboardData {
   counts: {
@@ -226,49 +227,31 @@ export interface TeacherDashboardData {
 export async function getTeacherDashboardData(
   userId: string,
 ): Promise<TeacherDashboardData> {
-  const teacher = await prisma.teacher.findUnique({
-    where: { userId },
-    select: {
-      teacherId: true,
-      designation: true,
-      department: { select: { code: true, name: true } },
-      labAssignments: {
-        where: { unassignedAt: null },
-        orderBy: { assignedAt: "desc" },
-        take: 1,
-        select: {
-          assignedAt: true,
-          assignedBy: { select: { name: true } },
-          lab: {
-            select: {
-              id: true,
-              code: true,
-              name: true,
-              roomNumber: true,
-              capacity: true,
-              status: true,
-              description: true,
-            },
-          },
-        },
+  const [teacher, scope] = await Promise.all([
+    prisma.teacher.findUnique({
+      where: { userId },
+      select: {
+        teacherId: true,
+        designation: true,
+        department: { select: { code: true, name: true } },
       },
-    },
-  });
+    }),
+    resolveTeacherLabScope(userId),
+  ]);
 
   if (!teacher) return { profile: null, assignment: null };
 
-  const activeAssignment = teacher.labAssignments[0];
   return {
     profile: {
       teacherId: teacher.teacherId,
       designation: teacher.designation,
       department: teacher.department,
     },
-    assignment: activeAssignment
+    assignment: scope
       ? {
-          assignedAt: activeAssignment.assignedAt,
-          assignedByName: activeAssignment.assignedBy.name,
-          lab: activeAssignment.lab,
+          assignedAt: scope.assignedAt,
+          assignedByName: scope.assignedByName,
+          lab: scope.lab,
         }
       : null,
   };

@@ -93,13 +93,14 @@ export async function assignTeacherToLab(options: {
   teacherId: string;
   adminId: string;
   reason?: string;
+  assignedAt?: Date;
 }) {
   return prisma.teacherLabAssignment.create({
     data: {
       labId: options.labId,
       teacherId: options.teacherId,
       assignedById: options.adminId,
-      assignedAt: new Date("2026-12-01T09:00:00.000Z"),
+      assignedAt: options.assignedAt ?? new Date("2026-12-01T09:00:00.000Z"),
       reason: options.reason ?? "Test assignment",
     },
   });

@@ -57,7 +57,7 @@ export default async function TeacherSubmissionsPage({
         <>
           <PageHeader
             title="Submissions"
-            description="Submission review and grading for your lab."
+            description="Submission review and grading for your selected lab."
           />
           <NoActiveLabNotice />
         </>
@@ -68,12 +68,12 @@ export default async function TeacherSubmissionsPage({
         <>
           <PageHeader
             title="Submissions"
-            description="Submission review and grading for your lab."
+            description="Submission review and grading for your selected lab."
           />
           <EmptyState
             icon={SquareTerminal}
             title="Filter not available"
-            description="One of the selected filters does not belong to your assigned lab."
+            description="One of the selected filters does not belong to your selected lab."
             action={
               <Button asChild size="sm">
                 <Link href="/teacher/submissions">Reset filters</Link>

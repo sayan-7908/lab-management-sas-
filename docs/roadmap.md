@@ -49,7 +49,7 @@ Deliverables:
 - Teacher management: create, unique teacher ID generation, department assignment, activate/deactivate, profile.
 - Departments, academic sessions, semesters, courses, and batches.
 - Lab management: create/edit/archive labs, assign one primary teacher, assign lab batches, enroll students, schedule labs.
-- Enforce one teacher per lab and one lab per teacher transactionally and with partial unique indexes.
+- Enforce one teacher per lab transactionally and with partial unique indexes (later extended so one teacher can cover multiple labs; see the post-Phase 2 multi-lab update below).
 - Admin audit log for account, lab, enrollment, and assignment changes.
 - Global announcements and system settings for college profile, active session, and timezone.
 - CSV export for admin student/teacher/lab lists.
@@ -57,7 +57,7 @@ Deliverables:
 
 Acceptance criteria:
 
-- An active lab always has exactly one teacher; attempts to assign a second teacher or a teacher to a second lab fail safely.
+- An active lab always has exactly one teacher; attempts to assign a second teacher to a lab fail safely.
 - Lab enrollment is independent of department.
 - Super admin sees all labs; teachers and students cannot access admin APIs.
 - All counts are database-derived.
@@ -66,11 +66,13 @@ Acceptance criteria:
 Verification summary:
 
 - `npm run verify` passes: ESLint, TypeScript strict typecheck, unit tests (10 files / 110 tests), integration tests (10 files / 47 tests against PostgreSQL 17 and Redis), and production build.
-- Prisma migration `20261219102838_phase2_lab_management` is applied; transactional services and the Phase 1 partial unique indexes enforce one active teacher per lab and one active lab per teacher. Attempts to assign a second teacher or assign a teacher to a second lab fail safely.
+- Prisma migration `20261219102838_phase2_lab_management` is applied; transactional services and the Phase 1 partial unique index enforce one active teacher per lab. Attempts to assign a second teacher to a lab fail safely. (The Phase 2 one-lab-per-teacher limit was later relaxed; see the multi-lab update below.)
 - Seed runs successfully and remains idempotent; it adds Phase 2 demo data (a second department, a past academic session, a second batch and course, draft lab `LAB-NET-1`, lab batch, enrollment, schedule, and a global announcement) while preserving existing accounts and passwords.
 - HTTP smoke test (`npm run smoke`) passes 28 checks against the production server, including all Phase 2 admin pages, live admin API reads and analytics, CSV exports with UTF-8 BOM and formula-injection protection, CSRF/JSON enforcement, audit history, and teacher/student denial from admin APIs.
 - Submission analytics was intentionally an explicit `available: false` placeholder until the Phase 4 submission schema shipped; no synthetic metrics are displayed. It remains a placeholder pending the analytics phase.
 - Local services used for verification: embedded PostgreSQL 17.12 (port 5433) and Redis 3.0.504 because Docker/WSL was unavailable in the local environment. Docker image/Compose execution for the Phase 2 migration and stack remains pending and must be checked on a Docker-capable host. CI uses PostgreSQL 17 and Redis 7 services.
+
+**Post-Phase 2 update (2026-12-27) — multi-lab teacher assignments:** Migration `20261227000000_allow_multiple_labs_per_teacher` drops `TeacherLabAssignment_active_teacher_key` so one teacher can be responsible for multiple labs, while keeping `TeacherLabAssignment_active_lab_key` (one active teacher per lab) and `TeacherLabAssignment_timeline_check`. Admin lab/teacher screens and CSV exports show all active labs per teacher. Teacher pages/services resolve scope from active assignments plus the `cch_teacher_lab` selected-lab cookie (set via the teacher-authenticated, same-origin `/api/v1/teacher/lab-context` API and validated on every request with deterministic fallback); the layout shows a lab switcher, and cross-lab resources still return 404. Integration coverage includes multi-lab assignment constraints, selected-lab fallback, API switching, CSV export, and cross-lab isolation. Phase 7 status is unchanged — still incomplete and blocked on native Linux/Judge0 verification.
 
 ## Phase 3 — Teacher Dashboard, Assignments, and Question Authoring
 

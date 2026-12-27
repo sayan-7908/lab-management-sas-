@@ -3,7 +3,7 @@ import { EmptyState } from "@/components/shared/empty-state";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 
 export function NoActiveLabNotice({
-  description = "Your teacher account is not currently assigned as the responsible teacher of an active lab. Ask a Super Admin to assign you to a lab before managing rosters, assignments, or the question bank.",
+  description = "Your teacher account is not currently assigned as the responsible teacher of any active lab. Ask a Super Admin to assign you to a lab before managing rosters, assignments, or the question bank.",
 }: {
   description?: string;
 }) {

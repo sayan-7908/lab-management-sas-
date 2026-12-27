@@ -52,7 +52,7 @@ export default async function TeacherGradebookPage({
         <>
           <PageHeader
             title="Gradebook"
-            description="Assignment marks, feedback, and evaluation status for your lab."
+            description="Assignment marks, feedback, and evaluation status for your selected lab."
           />
           <NoActiveLabNotice />
         </>
@@ -63,12 +63,12 @@ export default async function TeacherGradebookPage({
         <>
           <PageHeader
             title="Gradebook"
-            description="Assignment marks, feedback, and evaluation status for your lab."
+            description="Assignment marks, feedback, and evaluation status for your selected lab."
           />
           <EmptyState
             icon={Award}
             title="Filter not available"
-            description="The selected assignment or batch does not belong to your assigned lab."
+            description="The selected assignment or batch does not belong to your selected lab."
             action={
               <Button asChild size="sm">
                 <Link href="/teacher/grades">Reset filters</Link>
@@ -120,7 +120,7 @@ export default async function TeacherGradebookPage({
           <EmptyState
             icon={Award}
             title="No assignments yet"
-            description="Create and publish an assignment for your lab to see the gradebook and not-submitted students here."
+            description="Create and publish an assignment for your selected lab to see the gradebook and not-submitted students here."
             action={
               <Button asChild size="sm">
                 <Link href="/teacher/assignments/new">Create assignment</Link>

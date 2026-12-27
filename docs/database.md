@@ -286,27 +286,25 @@ A lab in `ACTIVE` status must have exactly one active `TeacherLabAssignment`.
 | unassignedAt | datetime? | optional |
 | reason | text? | optional |
 
-Partial unique indexes, added in the Phase 1 SQL migration:
+Partial unique index retained from the Phase 1 SQL migration:
 
 ```sql
 CREATE UNIQUE INDEX "TeacherLabAssignment_active_lab_key"
   ON "TeacherLabAssignment" ("labId")
   WHERE "unassignedAt" IS NULL;
-
-CREATE UNIQUE INDEX "TeacherLabAssignment_active_teacher_key"
-  ON "TeacherLabAssignment" ("teacherId")
-  WHERE "unassignedAt" IS NULL;
 ```
 
-A check constraint `TeacherLabAssignment_timeline_check` also requires `unassignedAt IS NULL OR unassignedAt >= assignedAt`. The Phase 2 lab services enforce that an active lab has one responsible teacher (activation is rejected without one; reassignment closes the old assignment and creates the new one in one serializable transaction), while the partial unique indexes prevent a second active teacher on a lab or a second active lab for a teacher.
+Migration `20261227000000_allow_multiple_labs_per_teacher` drops the former `TeacherLabAssignment_active_teacher_key` partial unique index so one teacher can be responsible for multiple active labs. A check constraint `TeacherLabAssignment_timeline_check` still requires `unassignedAt IS NULL OR unassignedAt >= assignedAt`. The lab services still enforce that an active lab has exactly one responsible teacher (activation is rejected without one; reassignment closes the old assignment and creates the new one in one serializable transaction), and the remaining partial unique index prevents a second active teacher on a lab.
 
 Indexes: `labId`, `teacherId`, `unassignedAt`.
 
 This gives the required cardinality:
 
 - one active teacher per lab;
-- one active lab per teacher;
+- a teacher may hold multiple active lab assignments;
 - complete assignment history retained.
+
+When a teacher has multiple active labs, the selected lab comes from the `cch_teacher_lab` cookie, which is validated against active `TeacherLabAssignment` rows on every request; stale or invalid selections fall back deterministically (ordered by `assignedAt desc`, `lab.code asc`, `id asc`). The cookie is only a selection hint and never grants authorization; cross-lab resource IDs continue to return 404.
 
 #### LabBatch
 
@@ -675,7 +673,7 @@ Examples: college profile, active academic session, college timezone (`college.t
 
 Implemented in the Phase 1 migration (`20261219084629_init_phase1`):
 
-- `TeacherLabAssignment_active_lab_key` and `TeacherLabAssignment_active_teacher_key` partial unique indexes enforce one active teacher per lab and one active lab per teacher while preserving assignment history.
+- `TeacherLabAssignment_active_lab_key` partial unique index enforces one active teacher per lab while preserving assignment history. Migration `20261227000000_allow_multiple_labs_per_teacher` drops `TeacherLabAssignment_active_teacher_key` so a teacher may hold multiple active lab assignments.
 - `TeacherLabAssignment_timeline_check` rejects assignments whose end precedes their start.
 - `AcademicSession_single_active_key` allows at most one active academic session, and `AcademicSession_date_range_check` requires `endDate > startDate`.
 - `User_email_lower_key` uniquely indexes `lower(email)` for case-insensitive email uniqueness alongside the normalized lowercase email column.
@@ -734,6 +732,11 @@ Implemented in the Phase 7 migration (`20261225120000_phase7_submission_timeline
 - `Submission_submittedAt_id_idx` on `Submission(submittedAt, id)` is the only index added in Phase 7. It was justified by measured `EXPLAIN (ANALYZE, BUFFERS)` plans on a synthetic 2,500-student / 200-problem / 120,000-submission dataset: the teacher lab-scoped submission page query (ordered by `submittedAt DESC, id DESC` across the submission-lab/assignment-lab OR filter) changed from a sequential scan + sort (`14.511 ms` in the baseline review; `55.28 ms` in the initial capture noted in the migration) to an index-backed limit (`0.329 ms` in the final review; `0.62 ms` initial capture). Full-scan counts and leaderboard rebuild aggregates were intentionally left unindexed. See [`performance.md`](performance.md) for the full plan review.
 - Phase 7 otherwise adds no domain models or seed data; hardening, security, accessibility, performance, and deployment concerns are documented in [`security.md`](security.md), [`accessibility.md`](accessibility.md), [`performance.md`](performance.md), and [`production-operations.md`](production-operations.md).
 
+Implemented in the multi-lab teacher migration (`20261227000000_allow_multiple_labs_per_teacher`):
+
+- Drops only `TeacherLabAssignment_active_teacher_key`; keeps `TeacherLabAssignment_active_lab_key`, `TeacherLabAssignment_timeline_check`, and complete assignment history.
+- A teacher can be assigned to multiple active labs; teacher-scoped services select one active assignment using the validated `cch_teacher_lab` cookie with deterministic server-side fallback, and cross-lab resources remain 404.
+
 Cross-cutting design rules (implemented through Phase 7):
 
 - All foreign keys use `Restrict` by default where historical academic data must survive. Cascades are limited to genuinely owned transient data such as submission results and question grades inside an assignment grade.
@@ -743,7 +746,7 @@ Cross-cutting design rules (implemented through Phase 7):
 ## 6. Data Lifecycle
 
 - **Deactivating a student/teacher:** set `User.status = INACTIVE`; increment `sessionVersion`; retain enrollments, submissions, and grades.
-- **Changing a lab teacher:** close the existing assignment and create the new one in one transaction; audit both records.
+- **Changing a lab teacher:** close the existing assignment and create the new one in one transaction; audit both records. The teacher's other active lab assignments are unaffected.
 - **Archiving a lab:** set status `ARCHIVED`; prevent new assignments/enrollments; preserve history.
 - **Deleting a problem/question:** allowed only while unused and in draft; otherwise archive. Published assignment content is immutable except for audited super-admin override.
 - **Dropping an enrollment:** set status `DROPPED`; block new assignment submissions; retain historical submissions/grades.

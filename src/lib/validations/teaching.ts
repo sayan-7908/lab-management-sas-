@@ -374,6 +374,10 @@ export const teacherRosterQuerySchema = z.object({
   batchId: uuidSchema.optional(),
 });
 
+export const teacherLabSelectionSchema = z.object({
+  labId: uuidSchema,
+});
+
 // ---------------------------------------------------------------------------
 // Inferred input types
 // ---------------------------------------------------------------------------
@@ -420,3 +424,6 @@ export type AssignmentUnpublishInput = z.infer<
 >;
 export type AssignmentListQuery = z.infer<typeof assignmentListQuerySchema>;
 export type TeacherRosterQuery = z.infer<typeof teacherRosterQuerySchema>;
+export type TeacherLabSelectionInput = z.infer<
+  typeof teacherLabSelectionSchema
+>;

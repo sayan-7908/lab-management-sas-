@@ -51,7 +51,7 @@ export default async function TeacherProblemDetailPage({
       return (
         <>
           <BackLink href="/teacher/problems" label="Back to question bank" />
-          <PageHeader title="Problem detail" description="Problem in your lab question bank." />
+          <PageHeader title="Problem detail" description="Problem in your selected lab question bank." />
           <NoActiveLabNotice />
         </>
       );

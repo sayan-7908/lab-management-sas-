@@ -24,7 +24,7 @@ describe("database constraints", () => {
     await resetDatabase();
   });
 
-  it("enforces one active assignment per lab and per teacher, while allowing history", async () => {
+  it("enforces one active assignment per lab while allowing one teacher multiple active labs and history", async () => {
     const { department } = await createReferenceData();
     const admin = await createTestUser({
       email: "admin@test.local",
@@ -69,7 +69,7 @@ describe("database constraints", () => {
       },
     });
 
-    // Same lab, second active teacher.
+    // Same lab, second active teacher is still rejected.
     await expectConstraintError(
       prisma.teacherLabAssignment.create({
         data: {
@@ -81,19 +81,17 @@ describe("database constraints", () => {
       /Unique constraint failed on the fields: \(`labId`\)/,
     );
 
-    // Same teacher, second active lab.
-    await expectConstraintError(
-      prisma.teacherLabAssignment.create({
-        data: {
-          labId: labB.id,
-          teacherId: teacherOne.id,
-          assignedById: admin.user.id,
-        },
-      }),
-      /Unique constraint failed on the fields: \(`teacherId`\)/,
-    );
+    // Same teacher, second active lab is allowed.
+    const labBAssignment = await prisma.teacherLabAssignment.create({
+      data: {
+        labId: labB.id,
+        teacherId: teacherOne.id,
+        assignedById: admin.user.id,
+      },
+    });
+    expect(labBAssignment.unassignedAt).toBeNull();
 
-    // Ending the first assignment frees both the lab and the teacher.
+    // Ending the first assignment frees the lab, but not the teacher's other active lab.
     await prisma.teacherLabAssignment.update({
       where: { id: firstAssignment.id },
       data: { unassignedAt: new Date(), reason: "Reassigned in test" },
@@ -102,9 +100,11 @@ describe("database constraints", () => {
     const labAAssignment = await prisma.teacherLabAssignment.create({
       data: { labId: labA.id, teacherId: teacherTwo.id, assignedById: admin.user.id },
     });
-    const labBAssignment = await prisma.teacherLabAssignment.create({
-      data: { labId: labB.id, teacherId: teacherOne.id, assignedById: admin.user.id },
-    });
+    expect(
+      await prisma.teacherLabAssignment.count({
+        where: { teacherId: teacherOne.id, unassignedAt: null },
+      }),
+    ).toBe(1);
 
     // Historical (inactive) rows do not conflict with active assignments.
     const historical = await prisma.teacherLabAssignment.create({

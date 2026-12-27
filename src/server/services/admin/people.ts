@@ -68,7 +68,7 @@ const teacherListSelect = {
   department: { select: { id: true, code: true, name: true } },
   labAssignments: {
     where: { unassignedAt: null },
-    take: 1,
+    orderBy: [{ assignedAt: "desc" }, { lab: { code: "asc" } }],
     select: { lab: { select: { id: true, code: true, name: true, status: true } } },
   },
 } satisfies Prisma.TeacherSelect;
@@ -691,8 +691,11 @@ export async function updateTeacherStatus(
         input.status !== "ACTIVE" &&
         before.labAssignments.length > 0
       ) {
+        const labCount = before.labAssignments.length;
         throw new ConflictError(
-          "This teacher is responsible for an active lab. Reassign the lab before deactivating the account.",
+          labCount === 1
+            ? "This teacher is responsible for an active lab. Reassign the lab before deactivating the account."
+            : `This teacher is responsible for ${labCount} active labs. Reassign those labs before deactivating the account.`,
           "TEACHER_HAS_ACTIVE_LAB",
         );
       }
@@ -731,7 +734,6 @@ export async function listTeacherOptions() {
   return prisma.teacher.findMany({
     where: {
       user: { deletedAt: null, status: "ACTIVE" },
-      labAssignments: { none: { unassignedAt: null } },
     },
     orderBy: { user: { name: "asc" } },
     select: {
@@ -740,6 +742,11 @@ export async function listTeacherOptions() {
       designation: true,
       user: { select: { name: true, email: true } },
       department: { select: { code: true, name: true } },
+      labAssignments: {
+        where: { unassignedAt: null },
+        orderBy: { lab: { code: "asc" } },
+        select: { lab: { select: { id: true, code: true, name: true, status: true } } },
+      },
     },
   });
 }

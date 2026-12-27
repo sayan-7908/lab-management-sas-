@@ -857,7 +857,7 @@ export function PersonStatusForm({
         </Button>
         {kind === "teachers" && (
           <span className="text-xs text-muted-foreground">
-            Reassign an active lab before deactivating its teacher.
+            Reassign active labs before deactivating their teacher.
           </span>
         )}
       </div>

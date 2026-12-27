@@ -20,6 +20,7 @@ const badgeVariants = cva(
           "border-transparent bg-warning/15 text-warning dark:bg-warning/20",
         info: "border-transparent bg-info/12 text-info dark:bg-info/20",
         muted: "border-transparent bg-muted text-muted-foreground",
+        hero: "border-white/15 bg-white/10 text-white backdrop-blur-sm",
       },
     },
     defaultVariants: {

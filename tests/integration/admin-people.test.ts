@@ -49,7 +49,7 @@ async function adminContext(): Promise<AdminServiceContext> {
 async function expectAppError(
   promise: Promise<unknown>,
   expected: { statusCode: number; code: string },
-): Promise<void> {
+): Promise<AppError> {
   let caught: unknown;
   try {
     await promise;
@@ -60,6 +60,7 @@ async function expectAppError(
   const appError = caught as AppError;
   expect(appError.statusCode).toBe(expected.statusCode);
   expect(appError.code).toBe(expected.code);
+  return appError;
 }
 
 describe("admin student and teacher services", () => {
@@ -381,7 +382,42 @@ describe("admin student and teacher services", () => {
     );
     expect(labResult.status).toBe("ACTIVE");
 
-    await expectAppError(
+    // The same teacher can be assigned to additional active labs.
+    const secondLabResult = await createLab(
+      labCreateSchema.parse({
+        code: "LAB-CS-2",
+        name: "Data Structures Lab",
+        roomNumber: "A-102",
+        capacity: 25,
+        status: "ACTIVE",
+        teacherId: created.teacher.id,
+      }),
+      context,
+    );
+    expect(secondLabResult.status).toBe("ACTIVE");
+
+    const listWithLabs = await listTeachers(
+      peopleListQuerySchema.parse({ q: "ananya" }),
+    );
+    expect(listWithLabs.items).toHaveLength(1);
+    expect(
+      listWithLabs.items[0]?.labAssignments
+        .map((assignment) => assignment.lab.code)
+        .sort(),
+    ).toEqual(["LAB-CS-1", "LAB-CS-2"]);
+
+    const detailWithLabs = await getTeacherDetail(created.teacher.id);
+    expect(
+      detailWithLabs?.labAssignments
+        .filter((assignment) => assignment.unassignedAt === null)
+        .map((assignment) => assignment.lab.code)
+        .sort(),
+    ).toEqual(["LAB-CS-1", "LAB-CS-2"]);
+    expect(detailWithLabs?.labAssignments.every((assignment) => assignment.unassignedAt === null)).toBe(
+      true,
+    );
+
+    const deactivationError = await expectAppError(
       updateTeacherStatus(
         created.teacher.id,
         userStatusUpdateSchema.parse({ status: "INACTIVE" }),
@@ -389,16 +425,35 @@ describe("admin student and teacher services", () => {
       ),
       { statusCode: 409, code: "TEACHER_HAS_ACTIVE_LAB" },
     );
+    expect(deactivationError.message).toContain("2 active labs");
 
     const optionsWhileAssigned = await listTeacherOptions();
     expect(optionsWhileAssigned.map((teacher) => teacher.id)).toEqual([
       second.teacher.id,
+      created.teacher.id,
     ]);
+    const assignedTeacherOption = optionsWhileAssigned.find(
+      (teacher) => teacher.id === created.teacher.id,
+    );
+    expect(
+      assignedTeacherOption?.labAssignments.map((assignment) => assignment.lab.code),
+    ).toEqual(["LAB-CS-1", "LAB-CS-2"]);
 
     await prisma.teacherLabAssignment.updateMany({
       where: { labId: labResult.id, unassignedAt: null },
       data: { unassignedAt: new Date(), reason: "Test release" },
     });
+
+    // One active lab is still enough to block deactivation.
+    const remainingLabError = await expectAppError(
+      updateTeacherStatus(
+        created.teacher.id,
+        userStatusUpdateSchema.parse({ status: "INACTIVE" }),
+        context,
+      ),
+      { statusCode: 409, code: "TEACHER_HAS_ACTIVE_LAB" },
+    );
+    expect(remainingLabError.message).toContain("active lab");
 
     const deactivated = await updateTeacherStatus(
       second.teacher.id,

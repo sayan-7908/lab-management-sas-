@@ -47,9 +47,9 @@ export function UserMenu({ user }: { user: UserMenuUser }) {
         <Button
           type="button"
           variant="ghost"
-          className="h-10 gap-2 px-2 sm:px-3"
+          className="h-10 gap-2 rounded-full border border-transparent px-1.5 hover:border-border/70 hover:bg-accent/60 sm:pr-3"
         >
-          <Avatar className="size-8">
+          <Avatar className="size-8 ring-2 ring-primary/15 ring-offset-1 ring-offset-background">
             <AvatarFallback>{getInitials(user.name)}</AvatarFallback>
           </Avatar>
           <span className="hidden flex-col items-start leading-none md:flex">
@@ -61,10 +61,16 @@ export function UserMenu({ user }: { user: UserMenuUser }) {
             </span>
           </span>
           <span className="sr-only">{user.name} — open account menu</span>
-          <ChevronDown className="hidden size-3.5 text-muted-foreground md:block" />
+          <ChevronDown
+            className="hidden size-3.5 text-muted-foreground md:block"
+            aria-hidden="true"
+          />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-64">
+      <DropdownMenuContent
+        align="end"
+        className="w-64 rounded-xl border-border/80 p-1.5 shadow-xl"
+      >
         <DropdownMenuLabel className="flex flex-col gap-1.5 p-2 font-normal">
           <span className="text-sm font-semibold text-foreground">
             {user.name}
